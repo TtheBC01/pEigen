@@ -10,6 +10,8 @@ pEigen is a lightweight Python package that exposes Eigen-powered dense and spar
 - Stateful decomposition helpers in `peigen.decomp`
 - Sparse Cholesky (`peigen.sparse.cholesky`) with no SuiteSparse/CHOLMOD dependency
 - Sparse least squares (`peigen.sparse.lstsq`), with optional ridge damping
+- Sparse symmetric eigensolver (`peigen.sparse.eigsh`): thick-restart Lanczos with shift-invert and generalized (`M`) problems, a drop-in for `scipy.sparse.linalg.eigsh`
+- Dense `cholesky`, `lu`, `det`/`slogdet`, `inv`, `lstsq`, `pinv` and `eig` with NumPy/SciPy signatures
 - Prebuilt wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS) and macOS (arm64, x86_64; Accelerate)
 
 ## Installation
@@ -76,8 +78,15 @@ All routines operate on real `float64` data. Real inputs of other dtypes (ints, 
 - `qr(a, mode="reduced")`
 - `svd(a, full_matrices=False, method="auto")`
 - `eigh(a, lower=True, eigenvectors=True, method="auto")`
-- `eighvals(a, lower=True, method="auto")`
+- `eighvals(a, lower=True, method="auto")`, also as `eigvalsh`
 - `norm(a, ord=None, axis=None, keepdims=False)`
+- `cholesky(a, upper=False, method="auto")`
+- `lu(a, permute_l=False, p_indices=False, method="auto")`
+- `det(a, method="auto")`, `slogdet(a, method="auto")`
+- `inv(a, method="auto")`
+- `lstsq(a, b, rcond=None, method="auto")`
+- `pinv(a, rcond=None, hermitian=False)`
+- `eig(a, method="auto")`, `eigvals(a, method="auto")`
 
 #### Linear solve (`solve`)
 
@@ -154,6 +163,53 @@ w, V = linalg.eigh(A, method="eigen")    # Eigen SelfAdjointEigenSolver
 
 **Note:** Input matrices are treated as symmetric; only the selected triangle (`lower` or upper) is referenced, consistent with NumPy and LAPACK.
 
+#### Cholesky, LU, determinants and inverse
+
+These follow NumPy (`cholesky`, `det`, `slogdet`, `inv`) and SciPy (`lu`): same arguments, same return values and the same edge cases (empty matrices, singular input). As with the other routines, `method="auto"` uses LAPACK when it is compiled in (release wheels), `"lapack"` forces it and `"eigen"` forces Eigen's own kernels.
+
+```python
+L = linalg.cholesky(S)                # S = L @ L.T, reads the lower triangle (numpy.linalg.cholesky)
+U = linalg.cholesky(S, upper=True)    # S = U.T @ U, reads the upper triangle
+P, L, U = linalg.lu(A)                # A = P @ L @ U, any shape (scipy.linalg.lu)
+p, L, U = linalg.lu(A, p_indices=True)  # A = L[p] @ U
+sign, logdet = linalg.slogdet(A)      # det(A) = sign * exp(logdet), no overflow
+Ainv = linalg.inv(A)
+
+lu = decomp.LU(A)                     # factor once (LAPACK dgetrf) ...
+X = lu.solve(B)                       # ... solve many times; lu.det(), lu.slogdet(), lu.P / .L / .U
+ch = decomp.Cholesky(S)               # dpotrf; ch.solve(B), ch.logdet(), ch.L, ch.U
+```
+
+| Function | LAPACK | Eigen (`method="eigen"`) | Notes |
+|----------|--------|--------------------------|-------|
+| `cholesky` | `dpotrf` | `LLT` | `LinAlgError` if not positive definite. |
+| `lu` | `dgetrf` | `PartialPivLU` (square), unblocked elimination (rectangular) | Same pivots as SciPy. |
+| `det`, `slogdet` | `dgetrf` | `PartialPivLU` | Singular: `0.0` and `(0.0, -inf)`. |
+| `inv` | `dgetrf` + `dgetri` | `PartialPivLU` | `LinAlgError` only for an exactly zero pivot, as NumPy. Prefer `solve`. |
+
+#### Least squares and pseudo-inverse (`lstsq`, `pinv`)
+
+`lstsq(a, b, rcond=None)` returns `(x, residuals, rank, s)` exactly as `numpy.linalg.lstsq`: the minimum-norm solution from the SVD (LAPACK `dgelsd`, or Eigen's `BDCSVD`), with singular values `<= rcond * max(s)` treated as zero (default `eps * max(m, n)`). `residuals` holds the squared residual norm of each column of `b` when `a` has full column rank and `m > n`, and is empty otherwise. `pinv(a, rcond=None, hermitian=False)` matches `numpy.linalg.pinv` (default `rcond=1e-15`).
+
+On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (macOS 13.3+), which NumPy also uses and which is about 20% faster than the classic one. For the other routines the classic interface is as fast or faster (the newer `dgeev` is about 35% slower), so pEigen keeps it there.
+
+#### General eigenproblem (`eig`)
+
+`eig(a)` returns `(w, v)` with `a @ v[:, i] == w[i] * v[:, i]`, and `eigvals(a)` only `w`, as in NumPy: real arrays when every eigenvalue is real, complex otherwise; eigenvectors have unit 2-norm; eigenvalues are not sorted. LAPACK `dgeev`, or Eigen's `EigenSolver` (about 4× slower than LAPACK at n = 1024). Input with infs or NaNs raises `LinAlgError`. For symmetric matrices use `eigh`.
+
+**Performance** relative to NumPy (SciPy for `lu`), `method="auto"`, Apple M1 Pro, median of 5 runs (`python benchmarks/bench_dense.py --factorizations`):
+
+| Routine | 256 | 512 | 1024 | 2048 |
+|---------|-----|-----|------|------|
+| `cholesky` | 2.1× | 1.7× | 1.8× | 1.2× |
+| `lu` | 1.8× | 1.9× | 1.7× | 1.3× |
+| `det` / `slogdet` | 1.1–1.2× | 1.3× | 1.1× | 1.0× |
+| `inv` | 1.0× | 1.1× | 1.9× | 1.7× |
+| `eig` | 1.0× | 1.4× | 1.3× | — |
+| `eigvals` | 0.9× | 1.4× | 1.3× | — |
+
+`lstsq` is on par with NumPy (both run the same `dgelsd`), and `pinv` is 0.9–1.05× (it is bounded by `svd`).
+
 #### Matrix norm (`norm`)
 
 The 2D default Frobenius fast path uses a zero-copy reduction over contiguous storage (BLAS-accelerated when BLAS is linked). Non-contiguous inputs are copied once in the extension. Other `ord` / `axis` combinations delegate to `numpy.linalg.norm`.
@@ -173,6 +229,7 @@ Requires SciPy (`pip install "peigentux[sparse]"`). Sparse matrices are accepted
 - `factorize(a, method="auto")` → `SparseFactorized`
 - `cholesky(a, mode="ldlt", ordering="amd", lower=True, shift=0.0)` → `SparseCholesky`
 - `lstsq(a, b, method="augmented", damp=0.0, refine=True)`, `SparseLeastSquares(a, method="augmented", damp=0.0)`
+- `eigsh(a, k=6, M=None, sigma=None, which="LM", v0=None, ncv=None, maxiter=None, tol=0, return_eigenvectors=True)`
 - `to_dense(a)`
 - `from_coo(data, row, col, shape)`
 
@@ -388,6 +445,48 @@ X = ls.solve(B)                                 # ... then solve for many right-
 | 2D grid gradient, 183,921 × 90,000 | 99 ms / 21 ms | 140 ms / 21 ms | — |
 | 2D grid gradient plus one dense row, 9,916 × 4,900 | 5.2 ms / 0.9 ms | 11.6 s / 64 ms | 52 s / 53 ms |
 
+#### Sparse symmetric eigenvalues (`eigsh`)
+
+`k` eigenvalues and eigenvectors of a sparse symmetric `A`, or of the generalized problem `A x = λ M x` with `M` symmetric positive definite (stiffness and mass matrices, for example). The signature and results match `scipy.sparse.linalg.eigsh`, so it is a drop-in replacement.
+
+```python
+w, V = sparse.eigsh(A, 10, sigma=0.0)           # the 10 eigenvalues nearest 0 (smallest, for SPD A)
+w, V = sparse.eigsh(A, 10, sigma=2.5)           # the 10 nearest 2.5 (interior)
+w, V = sparse.eigsh(K, 6, M=Mass, sigma=0.0)    # vibration modes: K x = λ M x
+w = sparse.eigsh(A, 5, which="LA", return_eigenvectors=False)  # 5 largest
+```
+
+It runs a thick-restart Lanczos method (Wu and Simon) with full reorthogonalization, written for pEigen (no ARPACK). With `sigma`, Lanczos works on the shift-invert operator `(A − σM)⁻¹M`, and `A − σM` is factored once with the multifrontal LDLᵀ, which pivots, so it may be indefinite (an interior `sigma`). Without `sigma` it needs only products with `A` (and a factorization of `M`, if given).
+
+| Parameter | Description |
+|-----------|-------------|
+| `k` | Number of eigenpairs, `1 <= k < n`. For all of them, use `linalg.eigh` on a dense matrix. |
+| `M` | Symmetric positive definite matrix of a generalized problem. Eigenvectors are then `M`-orthonormal. |
+| `sigma` | Shift. `which` then applies to `1 / (λ − σ)`, as in SciPy, so the default `"LM"` returns the `k` eigenvalues nearest `sigma`. |
+| `which` | `"LM"` / `"SM"` (largest / smallest magnitude), `"LA"` / `"SA"` (largest / smallest algebraic) or `"BE"` (half from each end). Without `sigma`, `"SM"` and `"SA"` usually converge very slowly; use `sigma` instead. |
+| `ncv` | Lanczos basis size, `k < ncv <= n`. Default `min(n, max(2k + 1, 20))`. |
+| `maxiter` | Restarts allowed. Default `10 n`, as in SciPy. |
+| `tol` | Relative accuracy of each Ritz pair; `0` means machine precision. |
+| `v0` | Starting vector. Without it, a fixed seed is used, so results are reproducible. |
+
+Eigenvalues come back in ascending order. `A` and `M` must be symmetric with both triangles stored (checked, `ValueError` otherwise) and finite. `LinAlgError` is raised if `A − σM` is singular (`sigma` is an eigenvalue: move it slightly), if `M` is not positive definite, or if Lanczos does not converge within `maxiter` restarts. The whole computation releases the GIL.
+
+Like ARPACK, it is a single-vector method, so an eigenvalue of high multiplicity is hard for it. A few copies are found (the square-grid Laplacian's double eigenvalues are), but dozens of copies of one eigenvalue next to `sigma`, as at λ = 4 of an `m × m` grid Laplacian, can take thousands of restarts with either code.
+
+To count the eigenvalues below a value `σ`, without computing them, use the inertia of an LDLᵀ factorization (Sylvester's law): `sparse.cholesky(A - σ*M, mode="multifrontal").inertia[1]`.
+
+**Performance** (Apple M1 Pro, 10 eigenpairs, factorization included, `python benchmarks/bench_eigsh.py`). "ARPACK + CHOLMOD" is SciPy's `eigsh` with a CHOLMOD factorization as `OPinv`, a stronger baseline than SciPy's default SuperLU:
+
+| Problem | SciPy `eigsh` | ARPACK + CHOLMOD | pEigen `eigsh` | vs SciPy |
+|---------|---------------|------------------|----------------|----------|
+| 2D Laplacian 300 × 313, smallest (`sigma=0`) | 747 ms | 402 ms | 340 ms | 2.2× |
+| 3D Laplacian 40³, smallest (`sigma=0`) | 26.8 s | 1.73 s | 2.93 s | 9.1× |
+| 2D Laplacian 300 × 313, interior (`sigma=4.001`) | 1.05 s | — | 507 ms | 2.1× |
+| 2D Laplacian 300 × 313, largest (`which="LA"`) | 39.9 s | — | 35.7 s | 1.1× |
+| 2D Laplacian 300 × 313 with mass matrix, smallest (`sigma=0`) | 786 ms | 439 ms | 367 ms | 2.1× |
+
+Eigenvalues agree with SciPy's to 4e-13 or better. On the 3D mesh, ARPACK + CHOLMOD is faster because CHOLMOD factors `A` faster (0.57 s against 1.48 s, see `cholesky(mode="multifrontal")`); the Lanczos iterations themselves take about as long in both. Without `sigma` the cost is in matrix-vector products and iterations, so the two methods are close.
+
 ### `peigen.decomp`
 
 - `SVD(a, full_matrices=False)` with `.solve(b, rcond=None)`: minimum-norm least squares via the pseudoinverse. Singular values `<= rcond * max(s)` are treated as zero; `rcond` is relative, as in `numpy.linalg.lstsq`, and defaults to `eps * max(M, N)`.
@@ -395,6 +494,8 @@ X = ls.solve(B)                                 # ... then solve for many right-
 - `SparseFactorized(a)`
 - `SparseCholesky(a, mode="ldlt", ...)`
 - `SparseLeastSquares(a, method="augmented", damp=0.0)`
+- `LU(a, method="auto")`: `solve(b)`, `det()`, `slogdet()`, and the factors `P`, `p`, `L`, `U` (see `linalg.lu`)
+- `Cholesky(a, upper=False, method="auto")`: `solve(b)`, `logdet()`, and the factors `L` and `U` (see `linalg.cholesky`)
 
 ## Runtime build report
 

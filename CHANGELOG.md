@@ -5,6 +5,23 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- `sparse.eigsh(a, k=6, M=None, sigma=None, which="LM", ...)`: `k` eigenpairs of a sparse
+  symmetric matrix, or of `A x = λ M x` with `M` positive definite, with the signature and results
+  of `scipy.sparse.linalg.eigsh`. A thick-restart Lanczos method written for pEigen (no ARPACK);
+  with `sigma`, it runs on the shift-invert operator, with `A − σM` factored once by the multifrontal
+  LDLᵀ (so an interior, indefinite shift works). Faster than SciPy's `eigsh` on every benchmark
+  problem: 2.1–2.2× on 2D meshes and 9× on a 3D mesh with shift-invert, 1.1× without. A shift equal
+  to an eigenvalue raises `LinAlgError` instead of returning garbage.
+- Dense `linalg.cholesky`, `lu`, `det`, `slogdet`, `inv`, `lstsq`, `pinv`, `eig` and `eigvals`, with
+  NumPy's (SciPy's, for `lu`) arguments, return values and edge cases, LAPACK-backed with an Eigen
+  fallback (`method=`). `cholesky` and `lu` are 1.2–2.1× faster than NumPy and SciPy, `inv` up to
+  1.9× and `eig` 1.3–1.4× from n = 512; the others are on par.
+- `decomp.LU` and `decomp.Cholesky`: reusable dense factorizations with `solve`, determinants and
+  the factors.
+- `linalg.eigvalsh`, NumPy's name for `eighvals`.
+
 ## [2.2.0] - 2026-11-29
 
 Sparse least squares, the factors of a sparse Cholesky factorization, an incomplete Cholesky

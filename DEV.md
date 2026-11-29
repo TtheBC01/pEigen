@@ -44,9 +44,10 @@ python -m pip install -e .[benchmark,sparse]
 Run benchmark scripts:
 
 ```bash
-python benchmarks/bench_dense.py
+python benchmarks/bench_dense.py             # --factorizations: only cholesky/lu/det/inv/lstsq/pinv/eig
 python benchmarks/bench_sparse.py
 python benchmarks/bench_cholesky.py          # add --quick for a short run
+python benchmarks/bench_eigsh.py             # add --quick for a short run
 # or
 scripts/bench_report.sh
 ```

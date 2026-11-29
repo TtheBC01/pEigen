@@ -1,4 +1,7 @@
 #include <cmath>
+#include <complex>
+#include <numeric>
+#include <random>
 #include <cstdint>
 #include <cstring>
 #include <iomanip>
@@ -15,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <pybind11/complex.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -62,6 +66,12 @@ static void validate_2d(const py::array &arr, const std::string &name) {
   if (arr.ndim() != 2) {
     throw py::value_error(name + " must be a 2D array");
   }
+}
+
+[[noreturn]] static void raise_linalg_error(const std::string &msg) {
+  const py::object exc = py::module_::import("numpy.linalg").attr("LinAlgError");
+  PyErr_SetString(exc.ptr(), msg.c_str());
+  throw py::error_already_set();
 }
 
 static bool is_c_contiguous(const py::array &arr) {
@@ -736,6 +746,522 @@ static double core_eigh_compute(const py::array_t<double, py::array::forcecast> 
   return factors.w.sum();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Dense factorizations: Cholesky, LU, determinants, inverse, least squares, general eigenproblem
+// ---------------------------------------------------------------------------------------------
+
+static void require_square(const ColMatrix &m, const char *routine) {
+  if (m.rows() != m.cols()) {
+    throw py::value_error(std::string(routine) + " requires a square matrix");
+  }
+}
+
+static void require_finite(const ColMatrix &m, const char *what) {
+  if (!m.allFinite()) {
+    raise_linalg_error(std::string(what) + " must not contain infs or NaNs");
+  }
+}
+
+// Cholesky factor of a symmetric positive definite matrix: lower L with A = L L^T, read from the
+// lower triangle (upper = false), or upper U with A = U^T U, read from the upper triangle.
+static ColMatrix cholesky_factor(ColMatrix m, bool upper, const std::string &method) {
+  require_square(m, "cholesky");
+  const std::string resolved = resolve_lapack_eigen_method(method, "cholesky");
+  if (m.rows() == 0) return m;
+  if (resolved == "lapack") {
+#if defined(PEIGEN_LAPACK_ENABLED)
+    const char uplo = upper ? 'U' : 'L';
+    const lapack_int n = static_cast<lapack_int>(m.rows());
+    const lapack_int lda = static_cast<lapack_int>(m.outerStride());
+    lapack_int info = 0;
+    {
+      py::gil_scoped_release release;
+      dpotrf_(&uplo, &n, m.data(), &lda, &info, 1);
+    }
+    if (info > 0) {
+      raise_linalg_error("matrix is not positive definite (leading minor " + std::to_string(info) +
+                         " is not positive)");
+    }
+    if (info < 0) throw std::runtime_error("LAPACK dpotrf failed with info=" + std::to_string(info));
+    if (upper) {
+      m.triangularView<Eigen::StrictlyLower>().setZero();
+    } else {
+      m.triangularView<Eigen::StrictlyUpper>().setZero();
+    }
+    return m;
+#endif
+  }
+  ColMatrix out;
+  bool ok = false;
+  {
+    py::gil_scoped_release release;
+    if (upper) {
+      Eigen::LLT<ColMatrix, Eigen::Upper> llt(m);
+      ok = llt.info() == Eigen::Success;
+      if (ok) out = llt.matrixU();
+    } else {
+      Eigen::LLT<ColMatrix, Eigen::Lower> llt(m);
+      ok = llt.info() == Eigen::Success;
+      if (ok) out = llt.matrixL();
+    }
+  }
+  // Eigen's LLT stops on a non-positive pivot but lets a NaN pivot through.
+  if (!ok || !out.allFinite()) raise_linalg_error("matrix is not positive definite");
+  return out;
+}
+
+// LU factorization with partial pivoting of an m x n matrix: A[perm] = L U, with L (m x k, unit
+// lower triangular) stored below the diagonal of `lu` and U (k x n) on and above it, k = min(m, n).
+struct LuFactors {
+  ColMatrix lu;
+  std::vector<int> perm;
+  int parity = 1;  // sign of the row permutation
+};
+
+static LuFactors lu_factor(ColMatrix m, const std::string &method) {
+  const std::string resolved = resolve_lapack_eigen_method(method, "lu");
+  const Eigen::Index rows = m.rows();
+  const Eigen::Index cols = m.cols();
+  const Eigen::Index k = std::min(rows, cols);
+  LuFactors out;
+  out.perm.resize(static_cast<std::size_t>(rows));
+  std::iota(out.perm.begin(), out.perm.end(), 0);
+  if (k == 0) {
+    out.lu = std::move(m);
+    return out;
+  }
+  py::gil_scoped_release release;
+  if (resolved == "lapack") {
+#if defined(PEIGEN_LAPACK_ENABLED)
+    const lapack_int lm = static_cast<lapack_int>(rows);
+    const lapack_int ln = static_cast<lapack_int>(cols);
+    const lapack_int lda = static_cast<lapack_int>(m.outerStride());
+    std::vector<lapack_int> ipiv(static_cast<std::size_t>(k));
+    lapack_int info = 0;
+    // info > 0 flags an exactly zero pivot; the factorization is still complete.
+    dgetrf_(&lm, &ln, m.data(), &lda, ipiv.data(), &info);
+    if (info < 0) throw std::runtime_error("LAPACK dgetrf failed with info=" + std::to_string(info));
+    for (Eigen::Index i = 0; i < k; ++i) {
+      const int p = ipiv[static_cast<std::size_t>(i)] - 1;
+      if (p != i) {
+        std::swap(out.perm[static_cast<std::size_t>(i)], out.perm[static_cast<std::size_t>(p)]);
+        out.parity = -out.parity;
+      }
+    }
+    out.lu = std::move(m);
+    return out;
+#endif
+  }
+  if (rows == cols) {
+    Eigen::PartialPivLU<ColMatrix> lu(m);
+    out.lu = lu.matrixLU();
+    // P A = L U with (P A).row(p[i]) = A.row(i), so A[perm] = L U for perm = p^-1.
+    const auto &p = lu.permutationP().indices();
+    for (Eigen::Index i = 0; i < rows; ++i) out.perm[static_cast<std::size_t>(p[i])] = static_cast<int>(i);
+    out.parity = static_cast<int>(lu.permutationP().determinant());
+    return out;
+  }
+  // Rectangular: unblocked right-looking elimination (Eigen's PartialPivLU is square only).
+  for (Eigen::Index j = 0; j < k; ++j) {
+    Eigen::Index p = 0;
+    m.col(j).tail(rows - j).cwiseAbs().maxCoeff(&p);
+    p += j;
+    if (p != j) {
+      m.row(j).swap(m.row(p));
+      std::swap(out.perm[static_cast<std::size_t>(j)], out.perm[static_cast<std::size_t>(p)]);
+      out.parity = -out.parity;
+    }
+    const double pivot = m(j, j);
+    if (pivot != 0.0) m.col(j).tail(rows - j - 1) /= pivot;
+    m.bottomRightCorner(rows - j - 1, cols - j - 1).noalias() -=
+        m.col(j).tail(rows - j - 1) * m.row(j).tail(cols - j - 1);
+  }
+  out.lu = std::move(m);
+  return out;
+}
+
+static std::pair<double, double> lu_slogdet(const LuFactors &f) {
+  double sign = f.parity;
+  double logabs = 0.0;
+  for (Eigen::Index i = 0; i < f.lu.rows(); ++i) {
+    const double d = f.lu(i, i);
+    if (d == 0.0) return {0.0, -std::numeric_limits<double>::infinity()};
+    if (d < 0.0) sign = -sign;
+    logabs += std::log(std::abs(d));
+  }
+  return {sign, logabs};
+}
+
+static double lu_det(const LuFactors &f) {
+  double det = f.parity;
+  for (Eigen::Index i = 0; i < f.lu.rows(); ++i) det *= f.lu(i, i);
+  return det;
+}
+
+// L (rows x k, unit lower) and U (k x cols, upper) written straight into row-major NumPy arrays,
+// one pass over the packed factor each.
+static py::array_t<double> lu_l_to_numpy(const LuFactors &f) {
+  const Eigen::Index rows = f.lu.rows();
+  const Eigen::Index k = std::min(rows, f.lu.cols());
+  py::array_t<double> arr = make_output_array(rows, k);
+  Eigen::Map<RowMatrix> l(arr.mutable_data(), rows, k);
+  l = f.lu.leftCols(k).triangularView<Eigen::StrictlyLower>();
+  l.diagonal().setOnes();
+  return arr;
+}
+
+static py::array_t<double> lu_u_to_numpy(const LuFactors &f) {
+  const Eigen::Index cols = f.lu.cols();
+  const Eigen::Index k = std::min(f.lu.rows(), cols);
+  py::array_t<double> arr = make_output_array(k, cols);
+  Eigen::Map<RowMatrix>(arr.mutable_data(), k, cols) = f.lu.topRows(k).triangularView<Eigen::Upper>();
+  return arr;
+}
+
+static py::tuple lu_to_python(const LuFactors &f, bool permute_l, bool p_indices) {
+  const Eigen::Index rows = f.lu.rows();
+  if (permute_l) {
+    // P L, with P[perm[i], i] = 1: row perm[i] of P L is row i of L.
+    const Eigen::Index k = std::min(rows, f.lu.cols());
+    py::array_t<double> arr = make_output_array(rows, k);
+    Eigen::Map<RowMatrix> pl(arr.mutable_data(), rows, k);
+    for (Eigen::Index i = 0; i < rows; ++i) {
+      auto row = pl.row(f.perm[static_cast<std::size_t>(i)]);
+      const Eigen::Index d = std::min(i, k);
+      row.head(d) = f.lu.row(i).head(d);
+      if (i < k) {
+        row[i] = 1.0;
+        row.tail(k - i - 1).setZero();
+      }
+    }
+    return py::make_tuple(arr, lu_u_to_numpy(f));
+  }
+  if (p_indices) {
+    // SciPy's convention: A = L[p] @ U, so p is the inverse of perm.
+    py::array_t<std::int64_t> p(static_cast<py::ssize_t>(rows));
+    auto *pd = p.mutable_data();
+    for (Eigen::Index i = 0; i < rows; ++i) pd[f.perm[static_cast<std::size_t>(i)]] = i;
+    return py::make_tuple(p, lu_l_to_numpy(f), lu_u_to_numpy(f));
+  }
+  py::array_t<double> pm = make_output_array(rows, rows);
+  double *pd = pm.mutable_data();
+  std::fill_n(pd, rows * rows, 0.0);
+  for (Eigen::Index i = 0; i < rows; ++i) pd[f.perm[static_cast<std::size_t>(i)] * rows + i] = 1.0;
+  return py::make_tuple(pm, lu_l_to_numpy(f), lu_u_to_numpy(f));
+}
+
+static py::tuple core_cholesky(const py::array_t<double, py::array::forcecast> &a, bool upper,
+                               const std::string &method) {
+  return py::make_tuple(assign_to_output(cholesky_factor(dense_col_for_factorization(a, "a"), upper, method)));
+}
+
+static py::tuple core_lu(const py::array_t<double, py::array::forcecast> &a, bool permute_l, bool p_indices,
+                         const std::string &method) {
+  return lu_to_python(lu_factor(dense_col_for_factorization(a, "a"), method), permute_l, p_indices);
+}
+
+static py::tuple core_slogdet(const py::array_t<double, py::array::forcecast> &a, const std::string &method) {
+  ColMatrix m = dense_col_for_factorization(a, "a");
+  require_square(m, "slogdet");
+  const auto res = lu_slogdet(lu_factor(std::move(m), method));
+  return py::make_tuple(res.first, res.second);
+}
+
+static double core_det(const py::array_t<double, py::array::forcecast> &a, const std::string &method) {
+  ColMatrix m = dense_col_for_factorization(a, "a");
+  require_square(m, "det");
+  return lu_det(lu_factor(std::move(m), method));
+}
+
+static py::array_t<double> core_inv(const py::array_t<double, py::array::forcecast> &a, const std::string &method) {
+  ColMatrix m = dense_col_for_factorization(a, "a");
+  require_square(m, "inv");
+  const std::string resolved = resolve_lapack_eigen_method(method, "inv");
+  const Eigen::Index n = m.rows();
+  if (n == 0) return assign_to_output(m);
+  if (resolved == "lapack") {
+#if defined(PEIGEN_LAPACK_ENABLED)
+    const lapack_int ln = static_cast<lapack_int>(n);
+    const lapack_int lda = static_cast<lapack_int>(m.outerStride());
+    std::vector<lapack_int> ipiv(static_cast<std::size_t>(n));
+    lapack_int info = 0;
+    {
+      py::gil_scoped_release release;
+      dgetrf_(&ln, &ln, m.data(), &lda, ipiv.data(), &info);
+      if (info == 0) {
+        lapack_int lwork = -1;
+        double query = 0.0;
+        dgetri_(&ln, m.data(), &lda, ipiv.data(), &query, &lwork, &info);
+        lwork = std::max<lapack_int>(1, static_cast<lapack_int>(query));
+        std::vector<double> work(static_cast<std::size_t>(lwork));
+        dgetri_(&ln, m.data(), &lda, ipiv.data(), work.data(), &lwork, &info);
+      }
+    }
+    if (info > 0) raise_linalg_error("singular matrix");
+    if (info < 0) throw std::runtime_error("LAPACK dgetrf/dgetri failed with info=" + std::to_string(info));
+    return assign_to_output(m);
+#endif
+  }
+  ColMatrix out;
+  bool singular = false;
+  {
+    py::gil_scoped_release release;
+    Eigen::PartialPivLU<ColMatrix> lu(m);
+    // As numpy.linalg.inv (and LAPACK dgetri): only an exactly zero pivot counts as singular.
+    singular = (lu.matrixLU().diagonal().array() == 0.0).any();
+    if (!singular) out = lu.inverse();
+  }
+  if (singular) raise_linalg_error("singular matrix");
+  return assign_to_output(out);
+}
+
+// Minimum-norm least squares via the SVD, as numpy.linalg.lstsq: returns (x, residuals, rank, s).
+// Singular values <= rcond * max(s) are treated as zero; rcond < 0 means machine precision.
+static py::tuple core_lstsq(const py::array_t<double, py::array::forcecast> &a,
+                            const py::array_t<double, py::array::forcecast> &b, double rcond,
+                            const std::string &method) {
+  ColMatrix m = dense_col_for_factorization(a, "a");
+  ColMatrix rhs = dense_col_for_factorization(b, "b");
+  if (rhs.rows() != m.rows()) throw py::value_error("a and b shape mismatch");
+  const std::string resolved = resolve_lapack_eigen_method(method, "lstsq");
+  require_finite(m, "a");
+  require_finite(rhs, "b");
+  const Eigen::Index rows = m.rows();
+  const Eigen::Index cols = m.cols();
+  const Eigen::Index nrhs = rhs.cols();
+  const Eigen::Index k = std::min(rows, cols);
+  if (rcond < 0.0) rcond = std::numeric_limits<double>::epsilon();
+
+  ColMatrix x = ColMatrix::Zero(cols, nrhs);
+  Vector s = Vector::Zero(k);
+  Eigen::Index rank = 0;
+  // Residual sums of squares, only for a full-rank overdetermined problem (as NumPy).
+  Vector residuals(0);
+  if (k > 0 && nrhs > 0) {
+    if (resolved == "lapack") {
+#if defined(PEIGEN_LAPACK_ENABLED)
+      const lapack_int lm = static_cast<lapack_int>(rows);
+      const lapack_int ln = static_cast<lapack_int>(cols);
+      const lapack_int lk = static_cast<lapack_int>(nrhs);
+      const lapack_int lda = static_cast<lapack_int>(m.outerStride());
+      ColMatrix work_b = ColMatrix::Zero(std::max(rows, cols), nrhs);
+      work_b.topRows(rows) = rhs;
+      const lapack_int ldb = static_cast<lapack_int>(work_b.outerStride());
+      lapack_int lrank = 0;
+      lapack_int info = 0;
+      auto *gelsd = &dgelsd_;
+#if defined(__APPLE__) && defined(PEIGEN_ACCELERATE_LAPACK)
+      if (&dgelsd_newlapack != nullptr) gelsd = &dgelsd_newlapack;
+#endif
+      {
+        py::gil_scoped_release release;
+        lapack_int lwork = -1;
+        double query = 0.0;
+        lapack_int iquery = 0;
+        gelsd(&lm, &ln, &lk, m.data(), &lda, work_b.data(), &ldb, s.data(), &rcond, &lrank, &query, &lwork,
+                &iquery, &info);
+        if (info == 0) {
+          lwork = std::max<lapack_int>(1, static_cast<lapack_int>(query));
+          std::vector<double> work(static_cast<std::size_t>(lwork));
+          std::vector<lapack_int> iwork(static_cast<std::size_t>(std::max<lapack_int>(1, iquery)));
+          gelsd(&lm, &ln, &lk, m.data(), &lda, work_b.data(), &ldb, s.data(), &rcond, &lrank, work.data(),
+                  &lwork, iwork.data(), &info);
+        }
+      }
+      if (info > 0) raise_linalg_error("SVD did not converge in linear least squares");
+      if (info < 0) throw std::runtime_error("LAPACK dgelsd failed with info=" + std::to_string(info));
+      x = work_b.topRows(cols);
+      rank = lrank;
+      // With full column rank and m > n, rows n..m-1 of B hold the residual components.
+      if (rank == cols && rows > cols) residuals = work_b.bottomRows(rows - cols).colwise().squaredNorm().transpose();
+#endif
+    } else {
+      py::gil_scoped_release release;
+      Eigen::BDCSVD<ColMatrix, Eigen::ComputeThinU | Eigen::ComputeThinV> svd(m);
+      s = svd.singularValues();
+      const double cutoff = rcond * s[0];
+      while (rank < k && s[rank] > cutoff) ++rank;
+      const ColMatrix y = (svd.matrixU().leftCols(rank).transpose() * rhs).array().colwise() /
+                          s.head(rank).array();
+      x.noalias() = svd.matrixV().leftCols(rank) * y;
+      if (rank == cols && rows > cols) residuals = (rhs - m * x).colwise().squaredNorm().transpose();
+    }
+  } else if (rank == cols && rows > cols) {
+    residuals = rhs.colwise().squaredNorm().transpose();  // n == 0: x is empty, the residual is b
+  }
+  return py::make_tuple(assign_to_output(x), vector_to_numpy(residuals), static_cast<std::int64_t>(rank),
+                        vector_to_numpy(s));
+}
+
+using ComplexRowMatrix = Eigen::Matrix<std::complex<double>, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+
+static py::array_t<std::complex<double>> complex_matrix_to_numpy(const Eigen::MatrixXcd &m) {
+  py::array_t<std::complex<double>> arr({m.rows(), m.cols()});
+  Eigen::Map<ComplexRowMatrix>(arr.mutable_data(), m.rows(), m.cols()) = m;
+  return arr;
+}
+
+static py::array_t<std::complex<double>> complex_vector_to_numpy(const Eigen::VectorXcd &v) {
+  py::array_t<std::complex<double>> arr(static_cast<py::ssize_t>(v.size()));
+  std::copy(v.data(), v.data() + v.size(), arr.mutable_data());
+  return arr;
+}
+
+// Eigenvalues (and right eigenvectors) of a general square matrix, as numpy.linalg.eig: real
+// arrays when every eigenvalue is real, complex otherwise. Eigenvectors have unit 2-norm.
+static py::object core_eig(const py::array_t<double, py::array::forcecast> &a, bool eigenvectors,
+                           const std::string &method) {
+  ColMatrix m = dense_col_for_factorization(a, "a");
+  require_square(m, "eig");
+  const std::string resolved = resolve_lapack_eigen_method(method, "eig");
+  require_finite(m, "a");
+  const Eigen::Index n = m.rows();
+  Eigen::VectorXcd w(n);
+  Eigen::MatrixXcd v;
+  if (n > 0) {
+    if (resolved == "lapack") {
+#if defined(PEIGEN_LAPACK_ENABLED)
+      const char jobvl = 'N';
+      const char jobvr = eigenvectors ? 'V' : 'N';
+      const lapack_int ln = static_cast<lapack_int>(n);
+      const lapack_int lda = static_cast<lapack_int>(m.outerStride());
+      Vector wr(n), wi(n);
+      ColMatrix vr(eigenvectors ? n : 1, eigenvectors ? n : 1);
+      const lapack_int ldvr = static_cast<lapack_int>(vr.rows());
+      const lapack_int ldvl = 1;
+      double vl_dummy = 0.0;
+      lapack_int info = 0;
+      {
+        py::gil_scoped_release release;
+        lapack_int lwork = -1;
+        double query = 0.0;
+        dgeev_(&jobvl, &jobvr, &ln, m.data(), &lda, wr.data(), wi.data(), &vl_dummy, &ldvl, vr.data(), &ldvr,
+               &query, &lwork, &info, 1, 1);
+        if (info == 0) {
+          lwork = std::max<lapack_int>(1, static_cast<lapack_int>(query));
+          std::vector<double> work(static_cast<std::size_t>(lwork));
+          dgeev_(&jobvl, &jobvr, &ln, m.data(), &lda, wr.data(), wi.data(), &vl_dummy, &ldvl, vr.data(), &ldvr,
+                 work.data(), &lwork, &info, 1, 1);
+        }
+      }
+      if (info > 0) raise_linalg_error("eigenvalues did not converge");
+      if (info < 0) throw std::runtime_error("LAPACK dgeev failed with info=" + std::to_string(info));
+      for (Eigen::Index j = 0; j < n; ++j) w[j] = {wr[j], wi[j]};
+      if (eigenvectors) {
+        // A complex conjugate pair (j, j+1) is stored as vr[:, j] +/- i vr[:, j+1].
+        v.resize(n, n);
+        for (Eigen::Index j = 0; j < n; ++j) {
+          if (wi[j] != 0.0 && j + 1 < n) {
+            v.col(j).real() = vr.col(j);
+            v.col(j).imag() = vr.col(j + 1);
+            v.col(j + 1) = v.col(j).conjugate();
+            ++j;
+          } else {
+            v.col(j).real() = vr.col(j);
+            v.col(j).imag().setZero();
+          }
+        }
+      }
+#endif
+    } else {
+      bool ok = false;
+      {
+        py::gil_scoped_release release;
+        Eigen::EigenSolver<ColMatrix> es(m, eigenvectors);
+        ok = es.info() == Eigen::Success;
+        if (ok) {
+          w = es.eigenvalues();
+          if (eigenvectors) v = es.eigenvectors();
+        }
+      }
+      if (!ok) raise_linalg_error("eigenvalues did not converge");
+    }
+  }
+  const bool real = (w.imag().array() == 0.0).all();
+  py::object values = real ? py::object(vector_to_numpy(w.real())) : py::object(complex_vector_to_numpy(w));
+  if (!eigenvectors) return values;
+  if (n == 0) v.resize(0, 0);
+  py::object vectors =
+      real ? py::object(assign_to_output(ColMatrix(v.real()))) : py::object(complex_matrix_to_numpy(v));
+  return py::make_tuple(values, vectors);
+}
+
+// Reusable dense LU factorization (decomp.LU).
+class DenseLU {
+ public:
+  DenseLU(const py::array_t<double, py::array::forcecast> &a, const std::string &method)
+      : f_(lu_factor(dense_col_for_factorization(a, "a"), method)) {}
+
+  py::array_t<double> solve(const py::array_t<double, py::array::forcecast> &b) const {
+    const Eigen::Index n = f_.lu.rows();
+    if (n != f_.lu.cols()) throw py::value_error("solve requires the LU factors of a square matrix");
+    std::unique_ptr<RowMatrix> owned_b;
+    const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
+    if (rhs.rows() != n) throw py::value_error("factorized matrix and rhs shape mismatch");
+    if ((f_.lu.diagonal().array() == 0.0).any()) raise_linalg_error("singular matrix");
+    ColMatrix x(n, rhs.cols());
+    {
+      py::gil_scoped_release release;
+      for (Eigen::Index i = 0; i < n; ++i) x.row(i) = rhs.row(f_.perm[static_cast<std::size_t>(i)]);
+      f_.lu.triangularView<Eigen::UnitLower>().solveInPlace(x);
+      f_.lu.triangularView<Eigen::Upper>().solveInPlace(x);
+    }
+    return assign_to_output(x);
+  }
+
+  py::tuple slogdet() const {
+    require_square(f_.lu, "slogdet");
+    const auto res = lu_slogdet(f_);
+    return py::make_tuple(res.first, res.second);
+  }
+
+  double det() const {
+    require_square(f_.lu, "det");
+    return lu_det(f_);
+  }
+
+  py::tuple factors(bool permute_l, bool p_indices) const { return lu_to_python(f_, permute_l, p_indices); }
+  Eigen::Index rows() const { return f_.lu.rows(); }
+  Eigen::Index cols() const { return f_.lu.cols(); }
+
+ private:
+  LuFactors f_;
+};
+
+// Reusable dense Cholesky factorization (decomp.Cholesky).
+class DenseCholesky {
+ public:
+  DenseCholesky(const py::array_t<double, py::array::forcecast> &a, bool upper, const std::string &method)
+      : factor_(cholesky_factor(dense_col_for_factorization(a, "a"), upper, method)), upper_(upper) {}
+
+  py::array_t<double> solve(const py::array_t<double, py::array::forcecast> &b) const {
+    std::unique_ptr<RowMatrix> owned_b;
+    const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
+    if (rhs.rows() != factor_.rows()) throw py::value_error("factorized matrix and rhs shape mismatch");
+    ColMatrix x = rhs;
+    {
+      py::gil_scoped_release release;
+      if (upper_) {
+        factor_.triangularView<Eigen::Upper>().transpose().solveInPlace(x);
+        factor_.triangularView<Eigen::Upper>().solveInPlace(x);
+      } else {
+        factor_.triangularView<Eigen::Lower>().solveInPlace(x);
+        factor_.triangularView<Eigen::Lower>().transpose().solveInPlace(x);
+      }
+    }
+    return assign_to_output(x);
+  }
+
+  double logdet() const { return 2.0 * factor_.diagonal().array().log().sum(); }
+  py::array_t<double> factor() const { return assign_to_output(factor_); }
+  bool upper() const { return upper_; }
+  Eigen::Index n() const { return factor_.rows(); }
+
+ private:
+  ColMatrix factor_;
+  bool upper_;
+};
+
 class SparseFactorized {
  public:
   explicit SparseFactorized(const Sparse &a) : lu_(std::make_unique<Eigen::SparseLU<Sparse>>()) {
@@ -774,12 +1300,6 @@ class SparseFactorized {
 // ---------------------------------------------------------------------------------------------
 // Sparse Cholesky (SimplicialLDLT / SimplicialLLT)
 // ---------------------------------------------------------------------------------------------
-
-[[noreturn]] static void raise_linalg_error(const std::string &msg) {
-  const py::object exc = py::module_::import("numpy.linalg").attr("LinAlgError");
-  PyErr_SetString(exc.ptr(), msg.c_str());
-  throw py::error_already_set();
-}
 
 // Type-erased interface over the (simplicial LDLT | simplicial LLT | multifrontal LDLT) x
 // (AMD | natural) Eigen solver instantiations.
@@ -1850,6 +2370,378 @@ class SparseLeastSquares {
   std::unique_ptr<LeastSquaresQR> qr_;        // qr
 };
 
+// ---------------------------------------------------------------------------------------------
+// Sparse symmetric eigenproblems (eigsh): thick-restart Lanczos with a spectral transformation
+// ---------------------------------------------------------------------------------------------
+
+// y = A x for a symmetric CSC matrix, gathered row by row (column j of A is row j).
+static void symmetric_matvec(const Sparse &a, const double *x, double *y) {
+  const int *ptr = a.outerIndexPtr();
+  const int *idx = a.innerIndexPtr();
+  const double *val = a.valuePtr();
+  const Eigen::Index n = a.cols();
+  for (Eigen::Index j = 0; j < n; ++j) {
+    double acc = 0.0;
+    for (int q = ptr[j]; q < ptr[j + 1]; ++q) acc += val[q] * x[idx[q]];
+    y[j] = acc;
+  }
+}
+
+static Sparse symmetric_sparse_input(py::object obj, const char *name) {
+  const auto view = map_sparse_csc(std::move(obj));
+  if (view->mat.rows() != view->mat.cols()) {
+    throw py::value_error(std::string(name) + " must be a square sparse matrix");
+  }
+  Sparse mat = view->mat;
+  mat.makeCompressed();
+  const Eigen::Index nnz = mat.nonZeros();
+  if (nnz == 0) return mat;
+  const Eigen::Map<const Vector> values(mat.valuePtr(), nnz);
+  if (!values.allFinite()) throw py::value_error(std::string(name) + " contains non-finite values");
+  // Lanczos multiplies by the whole matrix while the LDL^T factorization reads only its lower
+  // triangle, so a nonsymmetric input would give silently inconsistent results.
+  const Sparse diff = mat - Sparse(mat.transpose());
+  const double asym = diff.nonZeros() ? Eigen::Map<const Vector>(diff.valuePtr(), diff.nonZeros()).cwiseAbs().maxCoeff()
+                                      : 0.0;
+  if (asym > 1e-10 * values.cwiseAbs().maxCoeff()) {
+    throw py::value_error(std::string(name) +
+                          " must be symmetric (eigsh multiplies by the full matrix; pass both triangles)");
+  }
+  return mat;
+}
+
+// Positions of the Ritz values `theta` (ascending) in order of preference for `which`.
+static std::vector<Eigen::Index> ritz_preference(const Vector &theta, const std::string &which) {
+  const Eigen::Index m = theta.size();
+  std::vector<Eigen::Index> order(static_cast<std::size_t>(m));
+  std::iota(order.begin(), order.end(), 0);
+  if (which == "LA") {
+    std::reverse(order.begin(), order.end());
+  } else if (which == "LM") {
+    std::stable_sort(order.begin(), order.end(),
+                     [&](Eigen::Index a, Eigen::Index b) { return std::abs(theta[a]) > std::abs(theta[b]); });
+  } else if (which == "SM") {
+    std::stable_sort(order.begin(), order.end(),
+                     [&](Eigen::Index a, Eigen::Index b) { return std::abs(theta[a]) < std::abs(theta[b]); });
+  } else if (which == "BE") {
+    // Alternate from the high and low ends, starting high (an odd k takes one more from the top).
+    std::vector<Eigen::Index> be;
+    be.reserve(order.size());
+    Eigen::Index lo = 0, hi = m - 1;
+    bool take_high = true;
+    while (lo <= hi) {
+      be.push_back(take_high ? hi-- : lo++);
+      take_high = !take_high;
+    }
+    order = std::move(be);
+  }  // "SA": ascending as is
+  return order;
+}
+
+struct LanczosOutput {
+  Vector theta;       // the k wanted Ritz values, in preference order
+  ColMatrix vectors;  // their Ritz vectors (n x k), B-orthonormal; empty unless requested
+  Eigen::Index nconv = 0;
+  Eigen::Index restarts = 0;
+  Eigen::Index op_applications = 0;
+  bool converged = false;
+};
+
+// Thick-restart Lanczos (Wu & Simon) with full B-orthogonalization, for an operator OP that is
+// self-adjoint in the inner product <x, y> = x^T B y (B = I unless `generalized`).
+//
+//   op(v, bv, out):  out = OP v, given v and B v
+//   bop(x, out):     out = B x (only called when `generalized`)
+//
+// The basis V (n x m) stays B-orthonormal, H (tridiagonal, or arrowhead plus tridiagonal after a
+// restart) is the projected matrix V^T B OP V, and OP V = V H + beta v_m e_m^T up to rounding. After each cycle the `keep` most wanted Ritz vectors
+// and the residual direction v_m become the new basis, which turns H into an arrowhead matrix;
+// Lanczos then continues from there. A Ritz pair (theta, V y) has residual norm |beta y_m|.
+template <typename Op, typename BOp>
+static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen::Index m, const std::string &which,
+                                           double tol, Eigen::Index maxiter, Vector start, bool transformed,
+                                           bool generalized, bool want_vectors, Op &&op, BOp &&bop) {
+  using Index = Eigen::Index;
+  const double eps = std::numeric_limits<double>::epsilon();
+  const double eps23 = std::pow(eps, 2.0 / 3.0);
+  if (!(tol > 0.0)) tol = eps;
+
+  LanczosOutput out;
+  ColMatrix V(n, m + 1);
+  ColMatrix BV(generalized ? n : 0, generalized ? m + 1 : 0);
+  Vector w(n), bw(generalized ? n : 0), coef(m + 1), pass(m + 1);
+  ColMatrix H = ColMatrix::Zero(m, m);
+  std::mt19937_64 rng(0x5eed1234abcdULL);
+  std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+  auto randomize = [&](Vector &x) {
+    for (Index i = 0; i < n; ++i) x[i] = uniform(rng);
+  };
+
+  // Iterated classical Gram-Schmidt (DGKS) of x against the first `cols` basis vectors in the B
+  // inner product (coefficients B V^T x need no product with B). Adds the coefficients to `acc`
+  // if given. Returns false when x is numerically in their span.
+  auto orthogonalize = [&](Index cols, Vector &x, Vector *acc) -> bool {
+    double before = x.norm();
+    if (!(before > 0.0)) return false;
+    if (cols == 0) return true;
+    for (int it = 0; it < 4; ++it) {
+      if (generalized) {
+        pass.head(cols).noalias() = BV.leftCols(cols).transpose() * x;
+      } else {
+        pass.head(cols).noalias() = V.leftCols(cols).transpose() * x;
+      }
+      x.noalias() -= V.leftCols(cols) * pass.head(cols);
+      if (acc) acc->head(cols) += pass.head(cols);
+      const double after = x.norm();
+      if (after > 0.7071067811865476 * before) return true;
+      if (!(after > 0.0)) return false;
+      before = after;
+    }
+    return false;
+  };
+
+  // Store x / ||x||_B as basis vector j; returns ||x||_B (0 if x has no B-norm).
+  auto store = [&](Index j, Vector &x) -> double {
+    double norm = 0.0;
+    if (generalized) {
+      bop(x.data(), bw.data());
+      const double sq = x.dot(bw);
+      if (!(sq > 0.0)) return 0.0;
+      norm = std::sqrt(sq);
+      BV.col(j) = bw / norm;
+    } else {
+      norm = x.norm();
+      if (!(norm > 0.0)) return 0.0;
+    }
+    V.col(j) = x / norm;
+    return norm;
+  };
+
+  // A fresh direction B-orthogonal to the first j basis vectors, stored as vector j.
+  auto fresh_direction = [&](Index j) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
+      randomize(w);
+      if (orthogonalize(j, w, nullptr) && store(j, w) > 0.0) return;
+    }
+    V.col(j).setZero();
+    if (generalized) BV.col(j).setZero();
+  };
+
+  // Starting vector: the given one (or random), mapped into the range of OP when OP is a
+  // transformation (as ARPACK does), which keeps the basis free of the null space of B.
+  {
+    w = start;
+    if (transformed && w.norm() > 0.0) {
+      Vector bs(generalized ? n : 0);
+      if (generalized) bop(w.data(), bs.data());
+      Vector y(n);
+      op(w.data(), generalized ? bs.data() : w.data(), y.data());
+      ++out.op_applications;
+      w = y;
+    }
+    if (!(store(0, w) > 0.0)) fresh_direction(0);
+  }
+
+  Index l = 0;
+  double beta = 0.0;
+  Vector theta;
+  ColMatrix Y;
+  std::vector<Index> pref;
+  for (Index iter = 0; iter < maxiter; ++iter) {
+    out.restarts = iter;
+    for (Index j = l; j < m; ++j) {
+      op(V.col(j).data(), generalized ? BV.col(j).data() : V.col(j).data(), w.data());
+      ++out.op_applications;
+      coef.head(j + 1).setZero();
+      const bool independent = orthogonalize(j + 1, w, &coef);
+      // Only alpha_j enters H. The other coefficients equal the arrowhead (j == l) or tridiagonal
+      // entries already in H, or are rounding noise; putting them back would re-couple converged
+      // Ritz vectors at the eps * ||OP|| level every cycle and stall the residual estimates there.
+      H(j, j) = coef[j];
+      beta = independent ? store(j + 1, w) : 0.0;
+      if (!(beta > 0.0)) {
+        // Invariant subspace: continue with a new direction, decoupled from the basis (beta = 0).
+        beta = 0.0;
+        if (j + 1 < n) {
+          fresh_direction(j + 1);
+        } else {
+          V.col(j + 1).setZero();
+          if (generalized) BV.col(j + 1).setZero();
+        }
+      }
+      if (j + 1 < m) H(j + 1, j) = H(j, j + 1) = beta;
+    }
+
+    Eigen::SelfAdjointEigenSolver<ColMatrix> es(H);
+    theta = es.eigenvalues();
+    Y = es.eigenvectors();
+    pref = ritz_preference(theta, which);
+    const double scale = theta.cwiseAbs().maxCoeff();
+    Index nconv = 0;
+    for (Index c = 0; c < k; ++c) {
+      const Index i = pref[static_cast<std::size_t>(c)];
+      const double residual = std::abs(beta * Y(m - 1, i));
+      if (residual <= tol * std::max(std::abs(theta[i]), eps23 * scale)) ++nconv;
+    }
+    out.nconv = nconv;
+    if (nconv == k) {
+      out.converged = true;
+      break;
+    }
+    if (iter + 1 == maxiter) break;
+
+    // Thick restart, keeping as many Ritz vectors as ARPACK's dsaup2 heuristic would.
+    Index keep = k + std::min(nconv, (m - k) / 2);
+    if (k == 1) keep = std::max(keep, m >= 6 ? m / 2 : (m > 3 ? Index(2) : Index(1)));
+    keep = std::min(keep, m - 1);
+    ColMatrix ysel(m, keep);
+    for (Index c = 0; c < keep; ++c) ysel.col(c) = Y.col(pref[static_cast<std::size_t>(c)]);
+    {
+      const ColMatrix vk = V.leftCols(m) * ysel;
+      V.leftCols(keep) = vk;
+      V.col(keep) = V.col(m);
+      if (generalized) {
+        const ColMatrix bvk = BV.leftCols(m) * ysel;
+        BV.leftCols(keep) = bvk;
+        BV.col(keep) = BV.col(m);
+      }
+    }
+    H.setZero();
+    for (Index c = 0; c < keep; ++c) {
+      H(c, c) = theta[pref[static_cast<std::size_t>(c)]];
+      H(c, keep) = H(keep, c) = beta * ysel(m - 1, c);
+    }
+    l = keep;
+  }
+
+  out.theta.resize(k);
+  ColMatrix ywant(m, k);
+  for (Index c = 0; c < k; ++c) {
+    const Index i = pref[static_cast<std::size_t>(c)];
+    out.theta[c] = theta[i];
+    ywant.col(c) = Y.col(i);
+  }
+  if (want_vectors) out.vectors = V.leftCols(m) * ywant;
+  return out;
+}
+
+// eigsh(A, k, M, sigma, which, ...): k eigenpairs of A x = lambda M x (M = I if None), A and M
+// symmetric, M positive definite. Lanczos runs on
+//   M None, sigma None:  OP = A                        (theta = lambda)
+//   M None, sigma:       OP = (A - sigma I)^-1         (theta = 1 / (lambda - sigma))
+//   M,      sigma None:  OP = M^-1 A,       B = M      (theta = lambda)
+//   M,      sigma:       OP = (A - sigma M)^-1 M, B = M (theta = 1 / (lambda - sigma))
+// with `which` applied to theta, as in SciPy/ARPACK.
+static py::object core_eigsh(py::object a, py::object m_obj, std::optional<double> sigma, Eigen::Index k,
+                             const std::string &which, std::optional<py::array_t<double, py::array::forcecast>> v0,
+                             Eigen::Index ncv, Eigen::Index maxiter, double tol, bool return_eigenvectors) {
+  if (which != "LM" && which != "SM" && which != "LA" && which != "SA" && which != "BE") {
+    throw py::value_error("which must be one of: LM, SM, LA, SA, BE");
+  }
+  const Sparse A = symmetric_sparse_input(std::move(a), "a");
+  const Eigen::Index n = A.rows();
+  const bool generalized = !m_obj.is_none();
+  Sparse M;
+  if (generalized) {
+    M = symmetric_sparse_input(std::move(m_obj), "M");
+    if (M.rows() != n) throw py::value_error("M must have the same shape as a");
+  }
+  if (k < 1 || k >= n) {
+    throw py::value_error("k must satisfy 1 <= k < n (got k=" + std::to_string(k) + ", n=" + std::to_string(n) +
+                          "); for all eigenvalues use linalg.eigh on a dense matrix");
+  }
+  if (ncv <= k || ncv > n) {
+    throw py::value_error("ncv must satisfy k < ncv <= n (got ncv=" + std::to_string(ncv) + ")");
+  }
+  if (maxiter < 1) throw py::value_error("maxiter must be positive");
+  if (!std::isfinite(tol) || tol < 0.0) throw py::value_error("tol must be finite and non-negative");
+  if (sigma && !std::isfinite(*sigma)) throw py::value_error("sigma must be finite");
+
+  Vector start(n);
+  if (v0) {
+    const auto &arr = *v0;
+    if (arr.ndim() != 1 || arr.shape(0) != n) throw py::value_error("v0 must have shape (n,)");
+    std::copy(arr.data(), arr.data() + n, start.data());
+    if (!start.allFinite()) throw py::value_error("v0 contains non-finite values");
+  } else {
+    std::mt19937_64 rng(0x9e3779b97f4a7c15ULL);
+    std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+    for (Eigen::Index i = 0; i < n; ++i) start[i] = uniform(rng);
+  }
+
+  // Factorization for the transformation: A - sigma M (or A - sigma I), or M itself.
+  std::unique_ptr<CholeskyBackend> solver;
+  const bool transformed = sigma.has_value() || generalized;
+  if (sigma || generalized) {
+    Sparse target;
+    if (sigma) {
+      Sparse shift = generalized ? M : Sparse(n, n);
+      if (!generalized) shift.setIdentity();
+      target = A - *sigma * shift;
+    } else {
+      target = M;
+    }
+    target.makeCompressed();
+    solver = std::make_unique<MultifrontalBackend<Eigen::AMDOrdering<int>>>();
+    {
+      py::gil_scoped_release release;
+      solver->analyze(target);
+      solver->factorize(target, 0.0);
+    }
+    const auto inertia = solver->inertia();
+    if (sigma) {
+      if (solver->info() != Eigen::Success || inertia[2] > 0) {
+        raise_linalg_error(
+            "A - sigma*M is singular (sigma is an eigenvalue, or M is singular); move sigma slightly");
+      }
+    } else if (solver->info() != Eigen::Success || inertia[0] != n) {
+      raise_linalg_error("M must be positive definite (its LDL^T factorization has non-positive pivots)");
+    }
+  }
+
+  auto solve = [&](const double *rhs, double *x) {
+    solver->solve_into(Eigen::Map<const RowMatrix>(rhs, n, 1), x);
+  };
+  Vector scratch(n);
+  auto op = [&](const double *v, const double *bv, double *y) {
+    if (sigma) {
+      solve(generalized ? bv : v, y);  // (A - sigma M)^-1 M v, with M v given
+    } else if (generalized) {
+      symmetric_matvec(A, v, scratch.data());
+      solve(scratch.data(), y);  // M^-1 A v
+    } else {
+      symmetric_matvec(A, v, y);
+    }
+  };
+  auto bop = [&](const double *x, double *y) { symmetric_matvec(M, x, y); };
+
+  LanczosOutput res;
+  {
+    py::gil_scoped_release release;
+    res = thick_restart_lanczos(n, k, ncv, which, tol, maxiter, std::move(start), transformed, generalized,
+                                return_eigenvectors, op, bop);
+  }
+  if (!res.converged) {
+    raise_linalg_error("eigsh did not converge: " + std::to_string(res.nconv) + " of " + std::to_string(k) +
+                       " eigenvalues converged after " + std::to_string(maxiter) +
+                       " restarts; increase maxiter or ncv, or use sigma (shift-invert) for interior or "
+                       "smallest eigenvalues");
+  }
+
+  // Back to eigenvalues of the original problem, in ascending order (as SciPy).
+  Vector lambda(k);
+  for (Eigen::Index c = 0; c < k; ++c) lambda[c] = sigma ? *sigma + 1.0 / res.theta[c] : res.theta[c];
+  std::vector<Eigen::Index> order(static_cast<std::size_t>(k));
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](Eigen::Index x, Eigen::Index y) { return lambda[x] < lambda[y]; });
+  Vector w(k);
+  for (Eigen::Index c = 0; c < k; ++c) w[c] = lambda[order[static_cast<std::size_t>(c)]];
+  if (!return_eigenvectors) return vector_to_numpy(w);
+  ColMatrix vecs(n, k);
+  for (Eigen::Index c = 0; c < k; ++c) vecs.col(c) = res.vectors.col(order[static_cast<std::size_t>(c)]);
+  return py::make_tuple(vector_to_numpy(w), assign_to_output(vecs));
+}
+
 // Sparse @ dense with a row-major right-hand side and result, so every nonzero A(i, j) touches a
 // contiguous row of k values: CSR gathers into output row i, CSC scatters from B row j. (Eigen's
 // generic sparse * dense kernel walks one column of B at a time, which strides through row-major
@@ -2262,6 +3154,33 @@ PYBIND11_MODULE(_core, m) {
         py::arg("method") = "auto");
   m.def("eigh_compute", &core_eigh_compute, py::arg("a"), py::arg("lower") = true, py::arg("method") = "auto");
   m.def("norm", &core_norm, py::arg("a"));
+  m.def("cholesky", &core_cholesky, py::arg("a"), py::arg("upper") = false, py::arg("method") = "auto");
+  m.def("lu", &core_lu, py::arg("a"), py::arg("permute_l") = false, py::arg("p_indices") = false,
+        py::arg("method") = "auto");
+  m.def("det", &core_det, py::arg("a"), py::arg("method") = "auto");
+  m.def("slogdet", &core_slogdet, py::arg("a"), py::arg("method") = "auto");
+  m.def("inv", &core_inv, py::arg("a"), py::arg("method") = "auto");
+  m.def("lstsq", &core_lstsq, py::arg("a"), py::arg("b"), py::arg("rcond"), py::arg("method") = "auto");
+  m.def("eig", &core_eig, py::arg("a"), py::arg("eigenvectors") = true, py::arg("method") = "auto");
+
+  py::class_<DenseLU>(m, "DenseLU")
+      .def(py::init<const py::array_t<double, py::array::forcecast> &, const std::string &>(), py::arg("a"),
+           py::arg("method") = "auto")
+      .def("solve", &DenseLU::solve, py::arg("b"))
+      .def("slogdet", &DenseLU::slogdet)
+      .def("det", &DenseLU::det)
+      .def("factors", &DenseLU::factors, py::arg("permute_l") = false, py::arg("p_indices") = false)
+      .def_property_readonly("shape", [](const DenseLU &self) { return py::make_tuple(self.rows(), self.cols()); });
+
+  py::class_<DenseCholesky>(m, "DenseCholesky")
+      .def(py::init<const py::array_t<double, py::array::forcecast> &, bool, const std::string &>(), py::arg("a"),
+           py::arg("upper") = false, py::arg("method") = "auto")
+      .def("solve", &DenseCholesky::solve, py::arg("b"))
+      .def("logdet", &DenseCholesky::logdet)
+      .def("factor", &DenseCholesky::factor)
+      .def_property_readonly("upper", &DenseCholesky::upper)
+      .def_property_readonly("shape", [](const DenseCholesky &self) { return py::make_tuple(self.n(), self.n()); });
+
 
   m.def("spmm", &core_spmm, py::arg("a"), py::arg("b"));
   m.def("spspmm", &core_spspmm, py::arg("a"), py::arg("b"));
@@ -2311,5 +3230,8 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("alpha", &SparseLeastSquares::alpha)
       .def_property_readonly("factor_nnz", &SparseLeastSquares::factor_nnz)
       .def_property_readonly("rank", &SparseLeastSquares::rank);
+  m.def("eigsh", &core_eigsh, py::arg("a"), py::arg("M"), py::arg("sigma"), py::arg("k"), py::arg("which"),
+        py::arg("v0"), py::arg("ncv"), py::arg("maxiter"), py::arg("tol"), py::arg("return_eigenvectors"));
+
   m.def("build_config", &core_build_config);
 }

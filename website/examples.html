@@ -106,6 +106,35 @@ scores = (X - X.mean(axis=0)) @ V[:, :2]
 print(scores.shape)                   # (2000, 2)</code></pre></div>
 <div class="output">Output:<pre>[0.519 0.479 0.001 0.001 0.001 0.001]
 (2000, 2)</pre></div>
+<h3 id="factorizations">Cholesky, LU and determinants: a Gaussian log-likelihood</h3>
+<p>Factor once with <code>decomp.Cholesky</code> or <code>decomp.LU</code>, then reuse the factorization for solves and determinants. <code>slogdet</code> and <code>logdet</code> work in log space, so a 300 × 300 determinant near <code>e^703</code> does not overflow.</p>
+<div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np
+from peigen import decomp, linalg
+
+# Log-likelihood of y ~ N(0, K) for a squared-exponential kernel on 400 points:
+#   -1/2 y^T K^-1 y - 1/2 log det K - n/2 log(2 pi), from one Cholesky factorization.
+rng = np.random.default_rng(0)
+x = np.sort(rng.uniform(0, 10, 400))
+K = np.exp(-0.5 * (x[:, None] - x[None, :]) ** 2) + 1e-2 * np.eye(400)
+y = linalg.cholesky(K) @ rng.standard_normal(400)       # a sample from N(0, K)
+
+ch = decomp.Cholesky(K)
+loglik = -0.5 * y @ ch.solve(y) - 0.5 * ch.logdet() - 200 * np.log(2 * np.pi)
+print(f&quot;log-likelihood {loglik:.2f}&quot;)
+
+# LU once, then several solves and the determinant&#x27;s sign and magnitude
+A = rng.standard_normal((300, 300))
+lu = decomp.LU(A)
+X = lu.solve(rng.standard_normal((300, 5)))
+sign, logdet = lu.slogdet()
+print(X.shape, sign, f&quot;{logdet:.3f}&quot;, np.isclose(logdet, linalg.slogdet(A)[1]))
+
+# Eigenvalues of a nonsymmetric matrix: a rotation-like block gives a complex pair
+R = np.array([[0.0, -2.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 3.0]])
+print(np.round(linalg.eigvals(R), 12))</code></pre></div>
+<div class="output">Output:<pre>log-likelihood 305.14
+(300, 5) 1.0 702.874 True
+[0.+2.j 0.-2.j 3.+0.j]</pre></div>
 </section>
 <section>
 <h2>Sparse direct solvers</h2>
@@ -258,6 +287,31 @@ B = np.column_stack([np.concatenate([G @ h_true + 1e-3 * rng.standard_normal(G.s
 print(ls.solve(B).shape)</code></pre></div>
 <div class="output">Output:<pre>A is 79,650 x 40,000; rms height error 9.3e-04
 (40000, 3)</pre></div>
+<h3 id="eigsh">Vibration modes with <code>eigsh</code></h3>
+<p>The lowest eigenvalues of a large sparse operator, by shift-invert Lanczos: <code>sigma=0.0</code> factors <code>A</code> once and returns the eigenvalues nearest 0. The inertia of an LDLᵀ factorization counts the eigenvalues below a value without computing them.</p>
+<div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np
+import scipy.sparse as sp
+from peigen import sparse
+
+# Vibration modes of a rectangular membrane, [0, 2] x [0, 1], clamped on the boundary:
+# -laplace(u) = lambda u, discretized with 5-point finite differences (h = 1/100).
+nx, ny, h = 199, 99, 0.01
+d2 = lambda m: sp.diags([-1.0, 2.0, -1.0], [-1, 0, 1], shape=(m, m)) / h**2
+A = (sp.kron(sp.eye(ny), d2(nx)) + sp.kron(d2(ny), sp.eye(nx))).tocsc()   # 19,701 unknowns
+
+w, V = sparse.eigsh(A, 6, sigma=0.0)          # the 6 lowest modes, by shift-invert
+exact = np.sort([np.pi**2 * (i**2 / 4 + j**2) for i in range(1, 8) for j in range(1, 4)])[:6]
+print(np.round(w, 2))
+print(f&quot;max relative error vs the exact modes: {np.max(np.abs(w - exact) / exact):.1e}&quot;)
+
+# How many modes lie below 200? One LDL^T factorization answers it (Sylvester&#x27;s law of inertia).
+below = sparse.cholesky(A - 200 * sp.eye(A.shape[0]), mode=&quot;multifrontal&quot;).inertia[1]
+print(below, &quot;modes below 200; the 3 just above:&quot;, np.round(sparse.eigsh(A, 3, sigma=200.0, which=&quot;LA&quot;,
+                                                                       return_eigenvectors=False), 2))</code></pre></div>
+<div class="output">Output:<pre>[12.34 19.74 32.07 41.93 49.33 49.33]
+max relative error vs the exact modes: 3.1e-04
+26 modes below 200; the 3 just above: [209.4  209.54 219.36]</pre></div>
+<p>The last two of the six are one double eigenvalue, 5π² (modes (4, 1) and (2, 2)); <code>eigsh</code> returns both copies.</p>
 <h3 id="convdiff">Nonsymmetric systems: sparse LU and BiCGSTAB</h3>
 <p>For matrices that aren't symmetric, use a reusable sparse LU, or BiCGSTAB when a factorization is too expensive.</p>
 <div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 
 import numpy as np
@@ -237,5 +238,79 @@ def run():
     )
 
 
+FACTOR_SIZES = (256, 512, 1024, 2048)
+EIG_SIZES = (256, 512, 1024)
+LSTSQ_CASES = [
+    ("1024x256", (1024, 256)),
+    ("2048x512", (2048, 512)),
+    ("4096x1024", (4096, 1024)),
+    ("512x2048", (512, 2048)),
+]
+
+
+def _spd(rng: np.random.Generator, n: int) -> np.ndarray:
+    a = rng.standard_normal((n, n))
+    return a @ a.T + n * np.eye(n)
+
+
+def run_factorizations(rng: np.random.Generator | None = None):
+    """cholesky, lu, det, slogdet, inv, lstsq, pinv and eig against NumPy (lu: SciPy)."""
+    rng = np.random.default_rng(321) if rng is None else rng
+    try:
+        import scipy.linalg as sla
+    except ImportError:  # pragma: no cover
+        sla = None
+
+    sections = [
+        ("cholesky", "Cholesky factor (numpy.linalg.cholesky)", FACTOR_SIZES, _spd, np.linalg.cholesky,
+         lambda x, m: linalg.cholesky(x, method=m)),
+        ("det", "Determinant (numpy.linalg.det)", FACTOR_SIZES, _solvable, np.linalg.det,
+         lambda x, m: linalg.det(x, method=m)),
+        ("slogdet", "Sign and log-determinant (numpy.linalg.slogdet)", FACTOR_SIZES, _solvable, np.linalg.slogdet,
+         lambda x, m: linalg.slogdet(x, method=m)),
+        ("inv", "Inverse (numpy.linalg.inv)", FACTOR_SIZES, _solvable, np.linalg.inv,
+         lambda x, m: linalg.inv(x, method=m)),
+        ("eig", "General eigenproblem, values and vectors (numpy.linalg.eig)", EIG_SIZES,
+         lambda r, n: r.standard_normal((n, n)), np.linalg.eig, lambda x, m: linalg.eig(x, method=m)),
+        ("eigvals", "General eigenproblem, values only (numpy.linalg.eigvals)", EIG_SIZES,
+         lambda r, n: r.standard_normal((n, n)), np.linalg.eigvals, lambda x, m: linalg.eigvals(x, method=m)),
+    ]
+    if sla is not None:
+        sections.insert(1, ("lu", "LU with partial pivoting (scipy.linalg.lu)", FACTOR_SIZES, _solvable, sla.lu,
+                            lambda x, m: linalg.lu(x, method=m)))
+    for op, title, sizes, make, ref, ours in sections:
+        rows: list[list[str]] = []
+        for n in sizes:
+            a = make(rng, n)
+            ref_p50, _ = _timed(ref, a, warmup=1, runs=5)
+            for method in _lapack_eigen_methods():
+                pg_p50, _ = _timed(lambda x, m=method: ours(x, m), a, warmup=1, runs=5)
+                rows.append(compare_row(f"{op}[{method}]", f"{n}x{n}", ref_p50, pg_p50))
+        print_compare_section(title, rows, ref_label="scipy" if op == "lu" else "numpy")
+
+    rows = []
+    for label, shape in LSTSQ_CASES:
+        a = rng.standard_normal(shape)
+        b = rng.standard_normal(shape[0])
+        ref_p50, _ = _timed(lambda x, y: np.linalg.lstsq(x, y), a, b, warmup=1, runs=5)
+        for method in _lapack_eigen_methods():
+            pg_p50, _ = _timed(lambda x, y, m=method: linalg.lstsq(x, y, method=m), a, b, warmup=1, runs=5)
+            rows.append(compare_row(f"lstsq[{method}]", label, ref_p50, pg_p50))
+    print_compare_section("Least squares, one right-hand side (numpy.linalg.lstsq)", rows, ref_label="numpy")
+
+    rows = []
+    for label, shape in LSTSQ_CASES:
+        a = rng.standard_normal(shape)
+        ref_p50, _ = _timed(np.linalg.pinv, a, warmup=1, runs=5)
+        pg_p50, _ = _timed(linalg.pinv, a, warmup=1, runs=5)
+        rows.append(compare_row("pinv", label, ref_p50, pg_p50))
+    print_compare_section("Pseudo-inverse (numpy.linalg.pinv)", rows, ref_label="numpy")
+
+
 if __name__ == "__main__":
-    run()
+    # `python bench_dense.py --factorizations` runs only the cholesky/lu/det/inv/lstsq/pinv/eig sections.
+    if "--factorizations" in sys.argv[1:]:
+        run_factorizations()
+    else:
+        run()
+        run_factorizations()

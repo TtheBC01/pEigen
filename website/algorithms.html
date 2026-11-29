@@ -52,6 +52,7 @@
       <li><a href="#cholesky">Sparse Cholesky</a></li>
       <li><a href="#sparse-direct">Sparse LU</a></li>
       <li><a href="#lstsq">Sparse least squares</a></li>
+      <li><a href="#eigsh">Sparse eigenvalues</a></li>
       <li><a href="#iterative">Iterative solvers</a></li>
       <li><a href="#products">Sparse products</a></li>
       <li><a href="#decomp">peigen.decomp</a></li>
@@ -66,11 +67,13 @@
           <thead><tr><th>Your matrix</th><th>Use</th><th>Why</th></tr></thead>
           <tbody>
             <tr><td>Dense, square</td><td><code>linalg.solve(A, b)</code></td><td>LU with partial pivoting (LAPACK <code>dgesv</code>).</td></tr>
-            <tr><td>Dense, tall (least squares)</td><td><code>decomp.QR(A).solve(b)</code> or <code>decomp.SVD(A).solve(b)</code></td><td>QR for full column rank; SVD for rank-deficient problems or the minimum-norm solution.</td></tr>
+            <tr><td>Dense, symmetric positive definite, many right-hand sides</td><td><code>decomp.Cholesky(A).solve(B)</code></td><td>LAPACK <code>dpotrf</code> once, then triangular solves; half the work of LU.</td></tr>
+            <tr><td>Dense, tall (least squares)</td><td><code>linalg.lstsq(A, b)</code>, <code>decomp.QR(A).solve(b)</code></td><td><code>lstsq</code> is NumPy's minimum-norm SVD solve (LAPACK <code>dgelsd</code>); QR is cheaper for full column rank.</td></tr>
             <tr><td>Sparse, symmetric positive definite</td><td><code>sparse.cholesky(A)</code></td><td>Simplicial LDLᵀ with AMD ordering. Reusable, with <code>refactorize</code>, <code>slogdet</code> and <code>shift</code>.</td></tr>
             <tr><td>Sparse SPD with lots of fill (3D meshes)</td><td><code>sparse.cholesky(A, mode="multifrontal")</code></td><td>Dense frontal matrices and level-3 BLAS: 3–9× faster than simplicial on 3D meshes.</td></tr>
             <tr><td>Sparse, symmetric indefinite (KKT, saddle point)</td><td><code>sparse.cholesky(A, mode="multifrontal")</code></td><td>Pivoted LDLᵀ with 1×1 and 2×2 pivots; also reports the inertia.</td></tr>
             <tr><td>Sparse, tall (least squares)</td><td><code>sparse.lstsq(A, b)</code></td><td>Multifrontal LDLᵀ of the augmented system with iterative refinement; <code>damp=</code> for ridge regularization, <code>method="qr"</code> for very ill-conditioned or rank-deficient <code>A</code>.</td></tr>
+            <tr><td>Sparse symmetric, a few eigenvalues</td><td><code>sparse.eigsh(A, k, sigma=σ)</code></td><td>Thick-restart Lanczos; with <code>sigma</code>, shift-invert on a multifrontal LDLᵀ of <code>A − σM</code>. Also <code>A x = λ M x</code>.</td></tr>
             <tr><td>Sparse, nonsymmetric</td><td><code>sparse.factorize(A)</code></td><td>Eigen <code>SparseLU</code> (supernodal LU with partial pivoting).</td></tr>
             <tr><td>Sparse SPD, too large to factor</td><td><code>sparse.solve(A, b, method="cg")</code></td><td>Conjugate gradient, optionally with an incomplete Cholesky (<code>preconditioner="ichol"</code>) or Jacobi preconditioner.</td></tr>
             <tr><td>Sparse nonsymmetric, too large to factor</td><td><code>sparse.solve(A, b, method="bicgstab")</code></td><td>BiCGSTAB with Eigen's default diagonal preconditioner.</td></tr>
@@ -91,7 +94,14 @@
             <tr><td><code>qr(a, mode="reduced")</code></td><td><code>Q, R</code> with <code>a = Q R</code></td><td>Eigen <code>HouseholderQR</code></td><td><code>mode="complete"</code> returns the full m×m <code>Q</code>.</td></tr>
             <tr><td><code>svd(a, full_matrices=False)</code></td><td><code>U, s, Vt</code></td><td><code>lapack</code>: <code>dgesdd</code> · <code>bdcsvd</code>: Eigen <code>BDCSVD</code></td><td>Singular values in descending order, as in NumPy.</td></tr>
             <tr><td><code>eigh(a, lower=True)</code></td><td><code>w, V</code> for symmetric <code>a</code></td><td><code>lapack</code>: <code>dsyevd</code> · <code>eigen</code>: <code>SelfAdjointEigenSolver</code></td><td>Only the chosen triangle is read. Eigenvalues ascending.</td></tr>
-            <tr><td><code>eighvals(a, lower=True)</code></td><td><code>w</code></td><td>as <code>eigh</code></td><td>Skips the eigenvectors.</td></tr>
+            <tr><td><code>eighvals(a, lower=True)</code>, <code>eigvalsh</code></td><td><code>w</code></td><td>as <code>eigh</code></td><td>Skips the eigenvectors.</td></tr>
+            <tr><td><code>eig(a)</code>, <code>eigvals(a)</code></td><td><code>w, v</code> for general <code>a</code></td><td><code>lapack</code>: <code>dgeev</code> · <code>eigen</code>: <code>EigenSolver</code></td><td>Real arrays when every eigenvalue is real, complex otherwise; unit-norm eigenvectors; unsorted, as NumPy.</td></tr>
+            <tr><td><code>cholesky(a, upper=False)</code></td><td><code>L</code> with <code>a = L Lᵀ</code> (or <code>U</code>)</td><td><code>lapack</code>: <code>dpotrf</code> · <code>eigen</code>: <code>LLT</code></td><td>Reads one triangle. <code>LinAlgError</code> if not positive definite.</td></tr>
+            <tr><td><code>lu(a)</code></td><td><code>P, L, U</code> with <code>a = P L U</code></td><td><code>lapack</code>: <code>dgetrf</code> · <code>eigen</code>: <code>PartialPivLU</code></td><td>Any shape, same pivots as <code>scipy.linalg.lu</code>; <code>permute_l=</code> and <code>p_indices=</code> as SciPy.</td></tr>
+            <tr><td><code>det(a)</code>, <code>slogdet(a)</code></td><td>determinant, <code>(sign, log|det|)</code></td><td>LU, as <code>lu</code></td><td>Singular: <code>0.0</code> and <code>(0.0, -inf)</code>.</td></tr>
+            <tr><td><code>inv(a)</code></td><td><code>a⁻¹</code></td><td><code>lapack</code>: <code>dgetrf</code> + <code>dgetri</code> · <code>eigen</code>: <code>PartialPivLU</code></td><td><code>LinAlgError</code> only for an exactly zero pivot, as NumPy.</td></tr>
+            <tr><td><code>lstsq(a, b, rcond=None)</code></td><td><code>x, residuals, rank, s</code></td><td><code>lapack</code>: <code>dgelsd</code> · <code>eigen</code>: <code>BDCSVD</code></td><td>NumPy's minimum-norm solution and return values.</td></tr>
+            <tr><td><code>pinv(a, rcond=None, hermitian=False)</code></td><td>pseudo-inverse</td><td>from <code>svd</code> (or <code>eigh</code>)</td><td>NumPy's default <code>rcond=1e-15</code>.</td></tr>
             <tr><td><code>norm(a, ord=None, axis=None)</code></td><td>Frobenius norm (default)</td><td>Eigen reduction</td><td>Other <code>ord</code>/<code>axis</code> combinations defer to <code>numpy.linalg.norm</code>.</td></tr>
           </tbody>
         </table>
@@ -158,6 +168,27 @@
       </div>
     </section>
 
+    <section id="eigsh">
+      <h2>Sparse eigenvalues: <code>sparse.eigsh</code></h2>
+      <p><code>sparse.eigsh(a, k=6, M=None, sigma=None, which="LM")</code> computes <code>k</code> eigenpairs of a sparse symmetric <code>A</code>, or of <code>A x = λ M x</code> with <code>M</code> symmetric positive definite. Arguments and results match <code>scipy.sparse.linalg.eigsh</code>: eigenvalues ascending, eigenvectors orthonormal (<code>M</code>-orthonormal for a generalized problem).</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Call</th><th>Lanczos operator</th><th>Factorization</th><th>Finds</th></tr></thead>
+          <tbody>
+            <tr><td><code>eigsh(A, k, which=...)</code></td><td><code>A</code></td><td>none</td><td>Extreme eigenvalues: <code>"LA"</code>, <code>"SA"</code>, <code>"LM"</code>, <code>"SM"</code>, <code>"BE"</code></td></tr>
+            <tr><td><code>eigsh(A, k, sigma=σ)</code></td><td><code>(A − σI)⁻¹</code></td><td>multifrontal LDLᵀ of <code>A − σI</code></td><td>The <code>k</code> eigenvalues nearest σ (smallest, for σ = 0 and SPD <code>A</code>)</td></tr>
+            <tr><td><code>eigsh(A, k, M=M)</code></td><td><code>M⁻¹A</code></td><td>LDLᵀ of <code>M</code></td><td>Extreme eigenvalues of the pencil</td></tr>
+            <tr><td><code>eigsh(A, k, M=M, sigma=σ)</code></td><td><code>(A − σM)⁻¹M</code></td><td>LDLᵀ of <code>A − σM</code></td><td>The <code>k</code> eigenvalues nearest σ</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The algorithm is a thick-restart Lanczos method (Wu and Simon) with full reorthogonalization, written for pEigen; it does not use ARPACK. With a shift, <code>which</code> applies to <code>1 / (λ − σ)</code>, as in SciPy. Because the LDLᵀ pivots, an interior shift (an indefinite <code>A − σM</code>) works; a shift equal to an eigenvalue raises <code>LinAlgError</code>. Without a shift, <code>"SM"</code> and <code>"SA"</code> converge slowly: pass <code>sigma</code> instead.</p>
+      <p>Against SciPy's <code>eigsh</code> (ARPACK with SuperLU), pEigen was 2.1–2.2× faster on 2D meshes and 9× faster on a 3D mesh with shift-invert, and 1.1× faster without. ARPACK given a CHOLMOD factorization is 1.2× slower on 2D meshes but faster on the 3D mesh, where CHOLMOD factors faster.</p>
+      <div class="callout">
+        <p><strong>Counting eigenvalues:</strong> the number of eigenvalues below σ is the number of negative pivots of an LDLᵀ factorization of <code>A − σM</code> (Sylvester's law of inertia): <code>sparse.cholesky(A - σ*M, mode="multifrontal").inertia[1]</code>. That is one factorization, with no eigenvalues computed, and a quick way to choose <code>k</code> for an interval.</p>
+      </div>
+    </section>
+
     <section id="iterative">
       <h2>Iterative solvers: <code>sparse.solve</code></h2>
       <div class="table-wrap">
@@ -200,6 +231,8 @@
           <tbody>
             <tr><td><code>SVD(a, full_matrices=False)</code></td><td><code>U</code>, <code>s</code>, <code>Vt</code></td><td>Minimum-norm least squares; singular values <code>&lt;= rcond · max(s)</code> count as zero (<code>rcond</code> is relative, as in <code>numpy.linalg.lstsq</code>).</td></tr>
             <tr><td><code>QR(a, mode="reduced")</code></td><td><code>Q</code>, <code>R</code></td><td>Square or tall <code>a</code> with full column rank: exact or least-squares solution, from either mode.</td></tr>
+            <tr><td><code>LU(a)</code></td><td>Dense LU: <code>P</code>, <code>p</code>, <code>L</code>, <code>U</code></td><td>Square <code>a</code>, many right-hand sides; also <code>det()</code> and <code>slogdet()</code>.</td></tr>
+            <tr><td><code>Cholesky(a, upper=False)</code></td><td>Dense Cholesky: <code>L</code>, <code>U</code></td><td>Symmetric positive definite <code>a</code>; also <code>logdet()</code>.</td></tr>
             <tr><td><code>SparseFactorized(a)</code></td><td>Sparse LU</td><td>Same as <code>sparse.factorize</code>.</td></tr>
             <tr><td><code>SparseCholesky(a, ...)</code></td><td>Sparse Cholesky / LDLᵀ</td><td>Same as <code>sparse.cholesky</code>.</td></tr>
             <tr><td><code>SparseLeastSquares(a, ...)</code></td><td>Sparse least-squares factorization</td><td>Same as <code>sparse.SparseLeastSquares</code>.</td></tr>

@@ -96,3 +96,117 @@ def norm(a, ord=None, axis=None, keepdims: bool = False):
             return np.asarray([[out]])
         return out
     return np.linalg.norm(arr, ord=ord, axis=axis, keepdims=keepdims)
+
+
+def eigvalsh(a, *, lower: bool = True, method: str = "auto"):
+    """Eigenvalues of a symmetric matrix, ascending (alias of ``eighvals``, named as in NumPy)."""
+    return eighvals(a, lower=lower, method=method)
+
+
+def cholesky(a, *, upper: bool = False, method: str = "auto"):
+    """Cholesky factor of a symmetric positive definite matrix, as ``numpy.linalg.cholesky``.
+
+    Returns lower-triangular ``L`` with ``a = L @ L.T``, reading only the lower triangle of ``a``;
+    with ``upper=True``, upper-triangular ``U`` with ``a = U.T @ U``, reading the upper triangle.
+    Raises ``numpy.linalg.LinAlgError`` if ``a`` is not positive definite.
+    """
+    return _core.cholesky(_as_2d_float64(a), upper, method)[0]
+
+
+def lu(a, *, permute_l: bool = False, p_indices: bool = False, method: str = "auto"):
+    """LU factorization with partial pivoting, as ``scipy.linalg.lu``, for any ``(m, n)`` matrix.
+
+    Returns ``(P, L, U)`` with ``a = P @ L @ U``: ``P`` an ``(m, m)`` permutation matrix, ``L``
+    ``(m, k)`` unit lower triangular and ``U`` ``(k, n)`` upper triangular, ``k = min(m, n)``.
+    ``permute_l=True`` returns ``(P @ L, U)``; ``p_indices=True`` returns ``(p, L, U)`` with an
+    index array ``p`` such that ``a = L[p] @ U``.
+    """
+    return _core.lu(_as_2d_float64(a), permute_l, p_indices, method)
+
+
+def det(a, *, method: str = "auto") -> float:
+    """Determinant of a square matrix, from its LU factorization (as ``numpy.linalg.det``)."""
+    return _core.det(_as_2d_float64(a), method)
+
+
+def slogdet(a, *, method: str = "auto"):
+    """``(sign, logabsdet)`` of a square matrix, as ``numpy.linalg.slogdet``.
+
+    ``sign * exp(logabsdet)`` is the determinant, without overflow or underflow. A singular matrix
+    gives ``(0.0, -inf)``.
+    """
+    return _core.slogdet(_as_2d_float64(a), method)
+
+
+def inv(a, *, method: str = "auto"):
+    """Inverse of a square matrix, as ``numpy.linalg.inv``.
+
+    Raises ``numpy.linalg.LinAlgError`` only for an exactly singular matrix (a zero pivot), as
+    NumPy does; a nearly singular matrix returns a large, inaccurate inverse. Prefer ``solve``.
+    """
+    return _core.inv(_as_2d_float64(a), method)
+
+
+def lstsq(a, b, rcond=None, *, method: str = "auto"):
+    """Minimum-norm least-squares solution of ``a x = b``, as ``numpy.linalg.lstsq``.
+
+    Returns ``(x, residuals, rank, s)``. Singular values ``<= rcond * max(s)`` are treated as zero;
+    the default ``rcond=None`` is ``eps * max(m, n)`` and a negative ``rcond`` means machine
+    precision. ``residuals`` holds the squared residual norm of each column of ``b`` when ``a`` has
+    full column rank and ``m > n``, and is empty otherwise. LAPACK ``dgelsd`` (or Eigen's BDCSVD).
+    """
+    lhs = _as_2d_float64(a)
+    rhs = as_real_float64(b, "b")
+    if rhs.ndim == 1:
+        rhs2, squeezed = rhs[:, None], True
+    elif rhs.ndim == 2:
+        rhs2, squeezed = rhs, False
+    else:
+        raise ValueError("b must be 1D or 2D")
+    if rhs2.shape[0] != lhs.shape[0]:
+        raise ValueError(f"a and b shape mismatch: a has {lhs.shape[0]} rows, b has {rhs2.shape[0]}")
+    if rcond is None:
+        rcond = np.finfo(np.float64).eps * max(lhs.shape)
+    x, residuals, rank, s = _core.lstsq(lhs, rhs2, float(rcond), method)
+    if squeezed:
+        x = x[:, 0]
+    return x, residuals, int(rank), s
+
+
+def pinv(a, rcond=None, hermitian: bool = False):
+    """Moore-Penrose pseudo-inverse, as ``numpy.linalg.pinv``.
+
+    Singular values ``<= rcond * max(s)`` are treated as zero (default ``rcond=1e-15``, NumPy's).
+    ``hermitian=True`` uses the symmetric eigendecomposition of ``a`` (lower triangle) instead of
+    the SVD.
+    """
+    arr = _as_2d_float64(a)
+    m, n = arr.shape
+    if rcond is None:
+        rcond = 1e-15
+    if m == 0 or n == 0:
+        return np.zeros((n, m))
+    if hermitian:
+        w, v = _core.eigh(arr, True, True, "auto")
+        mag = np.abs(w)
+        keep = mag > rcond * mag.max()
+        vk = v[:, keep]
+        return (vk / w[keep]) @ vk.T
+    u, s, vt = _core.svd(arr, False, "auto")
+    keep = s > rcond * s.max()
+    return (vt[keep].T / s[keep]) @ u[:, keep].T
+
+
+def eig(a, *, method: str = "auto"):
+    """Eigenvalues and right eigenvectors of a general square matrix, as ``numpy.linalg.eig``.
+
+    Returns ``(w, v)`` with ``a @ v[:, i] == w[i] * v[:, i]``. Both are real when every eigenvalue
+    is real and complex otherwise; eigenvectors have unit 2-norm. Eigenvalues are not sorted. LAPACK
+    ``dgeev`` (or Eigen's ``EigenSolver``).
+    """
+    return _core.eig(_as_2d_float64(a), True, method)
+
+
+def eigvals(a, *, method: str = "auto"):
+    """Eigenvalues of a general square matrix, as ``numpy.linalg.eigvals`` (real or complex)."""
+    return _core.eig(_as_2d_float64(a), False, method)

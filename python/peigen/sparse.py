@@ -385,6 +385,70 @@ def lstsq(a, b, *, method: str = "augmented", damp: float = 0.0, refine: bool = 
     return SparseLeastSquares(a, method=method, damp=damp).solve(b, refine=refine)
 
 
+def eigsh(
+    a,
+    k: int = 6,
+    M=None,
+    sigma: float | None = None,
+    which: str = "LM",
+    v0=None,
+    ncv: int | None = None,
+    maxiter: int | None = None,
+    tol: float = 0.0,
+    return_eigenvectors: bool = True,
+):
+    """``k`` eigenvalues and eigenvectors of a sparse symmetric matrix, as ``scipy.sparse.linalg.eigsh``.
+
+    Solves ``a x = lambda x``, or the generalized problem ``a x = lambda M x`` for symmetric
+    positive definite ``M``, with a thick-restart Lanczos method. ``a`` (and ``M``) must be
+    symmetric with both triangles stored; this is checked.
+
+    ``which`` picks the eigenvalues: ``"LM"`` (largest magnitude, the default), ``"SM"``
+    (smallest magnitude), ``"LA"`` / ``"SA"`` (largest / smallest algebraic) or ``"BE"`` (both
+    ends). With ``sigma``, Lanczos runs on the shift-invert operator ``(a - sigma M)^-1`` (``M``
+    or the identity), factored once with the multifrontal LDL^T, and ``which`` applies to
+    ``1 / (lambda - sigma)``, as in SciPy: the default ``"LM"`` returns the ``k`` eigenvalues
+    nearest ``sigma``. Use ``sigma`` for the smallest or interior eigenvalues; ``which="SM"``
+    without it converges very slowly. ``a - sigma M`` may be indefinite, but not singular.
+
+    Returns ``(w, v)``: eigenvalues ``w`` in ascending order and eigenvectors as the columns of
+    ``v`` (orthonormal, or ``M``-orthonormal), or only ``w`` with ``return_eigenvectors=False``.
+
+    ``ncv`` is the Lanczos basis size (default ``min(n, max(2k + 1, 20))``, ``k < ncv <= n``),
+    ``maxiter`` the number of restarts (default ``10 n``), and ``tol`` the relative accuracy of
+    each Ritz pair (``0``: machine precision). ``v0`` sets the starting vector; without it a fixed
+    seed is used, so results are reproducible. Raises ``numpy.linalg.LinAlgError`` if Lanczos does
+    not converge, if ``a - sigma M`` is singular, or if ``M`` is not positive definite.
+    """
+    sp = _require_scipy()
+    if not sp.issparse(a):
+        a = sp.csc_matrix(as_real_float64(a, "a"))
+    if M is not None and not sp.issparse(M):
+        M = sp.csc_matrix(as_real_float64(M, "M"))
+    if a.ndim != 2 or a.shape[0] != a.shape[1]:
+        raise ValueError(f"a must be a square matrix, got shape {a.shape}")
+    n = a.shape[0]
+    k = int(k)
+    if ncv is None:
+        ncv = min(n, max(2 * k + 1, 20))
+    if maxiter is None:
+        maxiter = min(10 * n, 2**31 - 1)
+    if v0 is not None:
+        v0 = np.ascontiguousarray(as_real_float64(v0, "v0"))
+    return _core.eigsh(
+        a,
+        M,
+        None if sigma is None else float(sigma),
+        k,
+        which,
+        v0,
+        int(ncv),
+        int(maxiter),
+        float(tol),
+        bool(return_eigenvectors),
+    )
+
+
 def to_dense(a):
     """Convert sparse matrix to dense ndarray."""
     return np.asarray(a.toarray(), dtype=np.float64)

@@ -173,8 +173,9 @@ python -m pip install -e ".[benchmark,sparse]"
 python benchmarks/bench_dense.py
 python benchmarks/bench_sparse.py
 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python benchmarks/bench_cholesky.py</code></pre></div>
-      <p>The CHOLMOD columns need scikit-sparse, which builds against SuiteSparse; <a href="https://github.com/TtheBC01/pEigen/blob/main/DEV.md">DEV.md</a> shows how. Without it, <code>bench_cholesky.py</code> compares against SciPy only. Run the benchmarks one at a time: concurrent runs compete for cores and memory bandwidth and skew each other.</p>
+  python benchmarks/bench_cholesky.py
+python benchmarks/bench_eigsh.py</code></pre></div>
+      <p>The CHOLMOD columns need scikit-sparse, which builds against SuiteSparse; <a href="https://github.com/TtheBC01/pEigen/blob/main/DEV.md">DEV.md</a> shows how. Without it, <code>bench_cholesky.py</code> and <code>bench_eigsh.py</code> compare against SciPy only. Run the benchmarks one at a time: concurrent runs compete for cores and memory bandwidth and skew each other.</p>
     </section>
   </article>
 </div>
