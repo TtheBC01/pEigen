@@ -51,6 +51,7 @@
       <li><a href="#dense">Dense: peigen.linalg</a></li>
       <li><a href="#cholesky">Sparse Cholesky</a></li>
       <li><a href="#sparse-direct">Sparse LU</a></li>
+      <li><a href="#lstsq">Sparse least squares</a></li>
       <li><a href="#iterative">Iterative solvers</a></li>
       <li><a href="#products">Sparse products</a></li>
       <li><a href="#decomp">peigen.decomp</a></li>
@@ -69,6 +70,7 @@
             <tr><td>Sparse, symmetric positive definite</td><td><code>sparse.cholesky(A)</code></td><td>Simplicial LDLᵀ with AMD ordering. Reusable, with <code>refactorize</code>, <code>slogdet</code> and <code>shift</code>.</td></tr>
             <tr><td>Sparse SPD with lots of fill (3D meshes)</td><td><code>sparse.cholesky(A, mode="multifrontal")</code></td><td>Dense frontal matrices and level-3 BLAS: 3–9× faster than simplicial on 3D meshes.</td></tr>
             <tr><td>Sparse, symmetric indefinite (KKT, saddle point)</td><td><code>sparse.cholesky(A, mode="multifrontal")</code></td><td>Pivoted LDLᵀ with 1×1 and 2×2 pivots; also reports the inertia.</td></tr>
+            <tr><td>Sparse, tall (least squares)</td><td><code>sparse.lstsq(A, b)</code></td><td>Multifrontal LDLᵀ of the augmented system with iterative refinement; <code>damp=</code> for ridge regularization, <code>method="qr"</code> for very ill-conditioned or rank-deficient <code>A</code>.</td></tr>
             <tr><td>Sparse, nonsymmetric</td><td><code>sparse.factorize(A)</code></td><td>Eigen <code>SparseLU</code> (supernodal LU with partial pivoting).</td></tr>
             <tr><td>Sparse SPD, too large to factor</td><td><code>sparse.solve(A, b, method="cg")</code></td><td>Conjugate gradient, optionally with an incomplete Cholesky (<code>preconditioner="ichol"</code>) or Jacobi preconditioner.</td></tr>
             <tr><td>Sparse nonsymmetric, too large to factor</td><td><code>sparse.solve(A, b, method="bicgstab")</code></td><td>BiCGSTAB with Eigen's default diagonal preconditioner.</td></tr>
@@ -136,6 +138,26 @@
       <p><code>sparse.factorize(A)</code> wraps Eigen's <code>SparseLU</code>: a supernodal LU with partial pivoting and a COLAMD column ordering, for general square matrices. It returns a <code>SparseFactorized</code> object whose <code>solve(b)</code> accepts 1D or 2D right-hand sides. <code>sparse.solve(A, b)</code> (<code>method="auto"</code> or <code>"lu"</code>) does the same in one call.</p>
     </section>
 
+    <section id="lstsq">
+      <h2>Sparse least squares: <code>sparse.lstsq</code></h2>
+      <p><code>sparse.lstsq(a, b, method="augmented", damp=0.0)</code> minimizes <code>‖A x − b‖² + damp²‖x‖²</code> for a sparse <code>A</code> of any shape. <code>damp &gt; 0</code> adds ridge (Tikhonov) regularization, with the same meaning as in SciPy's <code>lsqr</code>. <code>sparse.SparseLeastSquares(a, ...)</code> factorizes once and solves for many right-hand sides.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Method</th><th>Factorization</th><th>Eigen class</th><th>Use it for</th></tr></thead>
+          <tbody>
+            <tr><td><code>"augmented"</code> (default)</td><td>LDLᵀ of <code>[[αI, A], [Aᵀ, −(damp²/α)I]]</code>, α = max|aᵢⱼ|</td><td><code>MultifrontalLDLT</code></td><td>General use. Never forms <code>AᵀA</code>, so dense rows stay cheap: with one row touching all 4,900 unknowns it factored in 5 ms, where <code>"normal"</code> took 11.6 s.</td></tr>
+            <tr><td><code>"normal"</code></td><td>Cholesky of <code>AᵀA + damp²I</code></td><td><code>SimplicialLDLT</code></td><td>Matrices whose rows are all short; about as fast as <code>"augmented"</code>.</td></tr>
+            <tr><td><code>"qr"</code></td><td>Householder QR of <code>A</code> (or <code>[A; damp·I]</code>)</td><td><code>SparseQR</code></td><td>cond(A) beyond about 1e7, or rank-deficient <code>A</code> with <code>damp=0</code>. 40–120× slower.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><strong>Accuracy.</strong> <code>"augmented"</code> and <code>"normal"</code> square the condition number in the factorization, so <code>solve</code> applies iterative refinement with residuals computed from <code>A</code>. Below cond(A) ≈ 1e7 that matches a dense QR solve; above it, refinement can't converge and <code>LinAlgError</code> is raised (pointing to <code>method="qr"</code>) instead of returning noise. <code>"qr"</code> stayed accurate to cond(A) = 3e9 in our tests, but loses accuracy when row scales differ by many orders of magnitude.</p>
+      <p><strong>Rank deficiency.</strong> With <code>damp=0</code>, <code>"augmented"</code> and <code>"normal"</code> raise <code>LinAlgError</code> for a rank-deficient (or wide) <code>A</code>. <code>"qr"</code> returns a basic solution and reports <code>.rank</code>; for the minimum-norm solution use <code>decomp.SVD</code> or <code>damp &gt; 0</code>.</p>
+      <div class="callout">
+        <p><strong>Why <code>"qr"</code> reorders rows:</strong> Eigen's <code>SparseQR</code> pivots column <code>k</code> on row <code>k</code> and treats that entry as nonzero even when it isn't. On rows in arbitrary order, R fills in almost completely (7.9M stored entries instead of 82k on a 9,908 × 4,900 grid problem: 41 s instead of 83 ms). pEigen matches every COLAMD-ordered column to a row with an entry in it before calling Eigen.</p>
+      </div>
+    </section>
+
     <section id="iterative">
       <h2>Iterative solvers: <code>sparse.solve</code></h2>
       <div class="table-wrap">
@@ -180,6 +202,7 @@
             <tr><td><code>QR(a, mode="reduced")</code></td><td><code>Q</code>, <code>R</code></td><td>Square or tall <code>a</code> with full column rank: exact or least-squares solution, from either mode.</td></tr>
             <tr><td><code>SparseFactorized(a)</code></td><td>Sparse LU</td><td>Same as <code>sparse.factorize</code>.</td></tr>
             <tr><td><code>SparseCholesky(a, ...)</code></td><td>Sparse Cholesky / LDLᵀ</td><td>Same as <code>sparse.cholesky</code>.</td></tr>
+            <tr><td><code>SparseLeastSquares(a, ...)</code></td><td>Sparse least-squares factorization</td><td>Same as <code>sparse.SparseLeastSquares</code>.</td></tr>
           </tbody>
         </table>
       </div>

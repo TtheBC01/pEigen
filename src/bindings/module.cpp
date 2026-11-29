@@ -1395,6 +1395,461 @@ class SparseCholesky {
   double shift_ = 0.0;
 };
 
+// ---------------------------------------------------------------------------------------------
+// Sparse least squares: minimize ||A x - b||^2 + damp^2 ||x||^2
+// ---------------------------------------------------------------------------------------------
+
+// Maximum matching of columns to rows: MC21-style depth-first search with lookahead, written
+// iteratively so long augmenting paths cannot overflow the stack. Column positions k are visited
+// in order; column order[k] of `a` is matched to row result[k], or -1 if the matrix is
+// structurally rank deficient there.
+static std::vector<int> match_columns_to_rows(const Sparse &a, const std::vector<int> &order) {
+  const int n = static_cast<int>(a.cols());
+  const int m = static_cast<int>(a.rows());
+  const int *outer = a.outerIndexPtr();
+  const int *inner = a.innerIndexPtr();
+  std::vector<int> col_row(n, -1), row_col(m, -1), visited(m, -1), next(n), lookahead(n);
+  for (int k = 0; k < n; ++k) lookahead[k] = outer[order[k]];
+  std::vector<int> stack, via;  // via[level]: the row that led from stack[level - 1] to stack[level]
+  stack.reserve(n);
+  via.reserve(n);
+  for (int root = 0; root < n; ++root) {
+    if (col_row[root] >= 0) continue;
+    stack.assign(1, root);
+    via.assign(1, -1);
+    next[root] = outer[order[root]];
+    int free_row = -1;
+    while (!stack.empty()) {
+      const int k = stack.back();
+      const int end = outer[order[k] + 1];
+      // Lookahead: an unmatched row ends the search. Matched rows stay matched, so this pointer
+      // never has to move back.
+      for (int &p = lookahead[k]; p < end; ++p) {
+        if (row_col[inner[p]] < 0) {
+          free_row = inner[p++];
+          break;
+        }
+      }
+      if (free_row >= 0) break;
+      // Every row of this column is matched: descend into the column holding one not yet seen.
+      int child = -1;
+      int row = -1;
+      for (int &p = next[k]; p < end; ++p) {
+        const int r = inner[p];
+        if (visited[r] != root) {
+          visited[r] = root;
+          row = r;
+          child = row_col[r];
+          ++p;
+          break;
+        }
+      }
+      if (child < 0) {
+        stack.pop_back();
+        via.pop_back();
+        continue;
+      }
+      next[child] = outer[order[child]];
+      stack.push_back(child);
+      via.push_back(row);
+    }
+    if (free_row < 0) continue;
+    // Augment: the top column takes the free row and each column below takes the row that led up.
+    int r = free_row;
+    for (int level = static_cast<int>(stack.size()) - 1; level >= 0; --level) {
+      col_row[stack[level]] = r;
+      row_col[r] = stack[level];
+      r = via[level];
+    }
+  }
+  return col_row;
+}
+
+// Eigen's SparseQR pivots column k on row k and treats A(k, k) as a structural nonzero (in its
+// column order) whether or not it is one. On a matrix whose rows are in arbitrary order those
+// phantom entries couple unrelated columns and R fills in almost completely (measured: 7.9M stored
+// entries instead of 82k for a 9908 x 4900 grid problem, 500x slower). So the columns are put in
+// COLAMD order here and the rows permuted so that each column k sits on a row that really has an
+// entry in it, then SparseQR runs with natural ordering on the permuted copy. R then has exactly
+// the structure of the Cholesky factor of P^T A^T A P.
+class LeastSquaresQR {
+ public:
+  explicit LeastSquaresQR(const Sparse &s) : rows_(static_cast<int>(s.rows())), cols_(static_cast<int>(s.cols())) {
+    const int m = rows_;
+    const int n = cols_;
+    Eigen::PermutationMatrix<Eigen::Dynamic, Eigen::Dynamic, int> perm;
+    Eigen::COLAMDOrdering<int>()(s, perm);
+    col_order_.resize(n);
+    if (perm.size() == n) {
+      for (int i = 0; i < n; ++i) col_order_[perm.indices()(i)] = i;  // perm maps old -> new
+    } else {
+      for (int i = 0; i < n; ++i) col_order_[i] = i;
+    }
+
+    const std::vector<int> match = match_columns_to_rows(s, col_order_);
+    std::vector<char> used(m, 0);
+    for (int k = 0; k < n; ++k) {
+      if (match[k] >= 0) used[match[k]] = 1;
+    }
+    // Rows not used by the matching go after the matched ones, by their leftmost column.
+    std::vector<int> leftmost(m, n);
+    for (int k = 0; k < n; ++k) {
+      for (Sparse::InnerIterator it(s, col_order_[k]); it; ++it) {
+        leftmost[it.row()] = std::min(leftmost[it.row()], k);
+      }
+    }
+    std::vector<int> rest;
+    for (int r = 0; r < m; ++r) {
+      if (!used[r]) rest.push_back(r);
+    }
+    std::stable_sort(rest.begin(), rest.end(), [&](int a, int b) { return leftmost[a] < leftmost[b]; });
+    row_order_.reserve(m);
+    std::size_t next_rest = 0;
+    for (int k = 0; k < n; ++k) {
+      if (match[k] >= 0) {
+        row_order_.push_back(match[k]);
+      } else if (next_rest < rest.size()) {
+        row_order_.push_back(rest[next_rest++]);  // keep later columns aligned with their rows
+      }
+    }
+    row_order_.insert(row_order_.end(), rest.begin() + static_cast<std::ptrdiff_t>(next_rest), rest.end());
+
+    std::vector<int> new_row(m);
+    for (int i = 0; i < m; ++i) new_row[row_order_[i]] = i;
+    std::vector<Eigen::Triplet<double, int>> entries;
+    entries.reserve(static_cast<std::size_t>(s.nonZeros()));
+    for (int k = 0; k < n; ++k) {
+      for (Sparse::InnerIterator it(s, col_order_[k]); it; ++it) {
+        entries.emplace_back(new_row[it.row()], k, it.value());
+      }
+    }
+    Sparse permuted(m, n);
+    permuted.setFromTriplets(entries.begin(), entries.end());
+    permuted.makeCompressed();
+    qr_.compute(permuted);
+  }
+
+  bool ok() const { return qr_.info() == Eigen::Success; }
+  Eigen::Index rank() const { return qr_.rank(); }
+  Eigen::Index factor_nnz() const { return qr_.matrixR().nonZeros(); }
+
+  // b has rows_ rows (row-major); writes the cols_ x k solution, row-major, into out.
+  void solve_into(const Eigen::Ref<const RowMatrix> &b, double *out) const {
+    ColMatrix permuted(rows_, b.cols());
+    for (int i = 0; i < rows_; ++i) permuted.row(i) = b.row(row_order_[i]);
+    const ColMatrix y = qr_.solve(permuted);
+    Eigen::Map<RowMatrix> x(out, cols_, b.cols());
+    for (int k = 0; k < cols_; ++k) x.row(col_order_[k]) = y.row(k);
+  }
+
+ private:
+  int rows_;
+  int cols_;
+  std::vector<int> col_order_;  // column k of the factored matrix is column col_order_[k] of s
+  std::vector<int> row_order_;  // row i of the factored matrix is row row_order_[i] of s
+  Eigen::SparseQR<Sparse, Eigen::NaturalOrdering<int>> qr_;
+};
+
+// Reusable solver for min ||A x - b||^2 + damp^2 ||x||^2 with a sparse A (m x n).
+//
+//   augmented: multifrontal LDL^T (threshold pivoting) of the symmetric indefinite system
+//              [[alpha I, A], [A^T, -(damp^2 / alpha) I]] [r / alpha; x] = [b; 0]
+//   normal:    simplicial LDL^T of A^T A + damp^2 I, solved against A^T b
+//   qr:        sparse Householder QR of A (with damp I stacked below it when damp > 0)
+class SparseLeastSquares {
+ public:
+  SparseLeastSquares(py::object a, const std::string &method, double damp, double alpha)
+      : method_(method), damp_(damp) {
+    if (method != "augmented" && method != "normal" && method != "qr") {
+      throw py::value_error("method must be one of: augmented, normal, qr");
+    }
+    if (!std::isfinite(damp) || damp < 0.0) {
+      throw py::value_error("damp must be a finite, non-negative number");
+    }
+    if (!(alpha >= 0.0) || !std::isfinite(alpha)) {
+      throw py::value_error("alpha must be a finite, non-negative number (0 picks it automatically)");
+    }
+    const auto view = map_sparse_csc(std::move(a));
+    m_ = view->mat.rows();
+    n_ = view->mat.cols();
+    const double *values = view->data.data();
+    for (Eigen::Index i = 0; i < view->mat.nonZeros(); ++i) {
+      if (!std::isfinite(values[i])) throw py::value_error("a contains non-finite values");
+    }
+    if (m_ == 0 || n_ == 0) return;  // the solution is x = 0
+
+    if (method_ == "augmented") backend_ = make_cholesky_backend("multifrontal", "amd");
+    if (method_ == "normal") backend_ = make_cholesky_backend("ldlt", "amd");
+    const Sparse mat = view->mat;
+    std::string failure;
+    {
+      py::gil_scoped_release release;
+      if (method_ == "augmented") failure = factor_augmented(mat, alpha);
+      else if (method_ == "normal") failure = factor_normal(mat);
+      else failure = factor_qr(mat);
+    }
+    if (!failure.empty()) raise_linalg_error(failure);
+  }
+
+  py::array_t<double> solve(const py::array_t<double, py::array::forcecast> &b, bool refine) const {
+    std::unique_ptr<RowMatrix> owned_b;
+    const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
+    if (rhs.rows() != m_) {
+      throw py::value_error("b must have " + std::to_string(m_) + " rows to match a");
+    }
+    const Eigen::Index k = rhs.cols();
+    py::array_t<double> out = make_output_array(n_, k);
+    double *out_ptr = out.mutable_data();
+    if (m_ == 0 || n_ == 0) {
+      std::fill_n(out_ptr, n_ * k, 0.0);
+      return out;
+    }
+    bool diverged = false;
+    {
+      py::gil_scoped_release release;
+      Eigen::Map<RowMatrix> x(out_ptr, n_, k);
+      if (method_ == "augmented") {
+        diverged = solve_augmented(rhs, x, refine);
+      } else if (method_ == "normal") {
+        diverged = solve_normal(rhs, x, refine);
+      } else if (damp_ > 0.0) {
+        RowMatrix stacked = RowMatrix::Zero(m_ + n_, k);
+        stacked.topRows(m_) = rhs;
+        qr_->solve_into(stacked, out_ptr);
+      } else {
+        qr_->solve_into(rhs, out_ptr);
+      }
+    }
+    if (diverged) {
+      raise_linalg_error("a is too ill-conditioned for method='" + method_ +
+                         "' (iterative refinement does not converge once cond(a)**2 * eps approaches 1); "
+                         "use method='qr', or damp > 0");
+    }
+    return out;
+  }
+
+  Eigen::Index rows() const { return m_; }
+  Eigen::Index cols() const { return n_; }
+  const std::string &method() const { return method_; }
+  double damp() const { return damp_; }
+  double alpha() const { return alpha_; }
+  Eigen::Index factor_nnz() const {
+    if (m_ == 0 || n_ == 0) return 0;
+    return qr_ ? qr_->factor_nnz() : backend_->factor_nnz();
+  }
+  // Numerical rank from QR's pivot threshold; None for the methods that require full rank.
+  py::object rank() const {
+    if (method_ != "qr") return py::none();
+    return py::int_(m_ == 0 || n_ == 0 ? 0 : qr_->rank());
+  }
+
+ private:
+  // Fixed-precision iterative refinement. The correction size relative to the solution, c, is
+  // about cond(a)^2 * eps for both methods (their factorizations square the conditioning), and
+  // each step multiplies the error by about the same factor. So: a first correction above 10% means
+  // the factorization cannot resolve the problem at all (report it); otherwise keep refining while
+  // the corrections shrink, and stop at roundoff level or when they stagnate (the remaining error
+  // is then the problem's own sensitivity, which no method removes).
+  static constexpr int kMaxRefineSteps = 10;
+  static constexpr double kDivergedCorrection = 0.1;
+
+  static double relative_correction(const RowMatrix &d, const Eigen::Ref<const RowMatrix> &x) {
+    double c = 0.0;
+    for (Eigen::Index j = 0; j < x.cols(); ++j) {
+      const double dn = d.col(j).norm();
+      if (dn == 0.0) continue;
+      const double xn = x.col(j).norm();
+      c = std::max(c, xn > 0.0 ? dn / xn : std::numeric_limits<double>::infinity());
+    }
+    return c;
+  }
+
+  // Runs the refinement loop on z (the full unknown); `residual` fills r = rhs - M z and `xpart`
+  // selects the x block of a vector. Returns true if the first correction shows divergence.
+  template <typename Residual, typename XPart>
+  bool refine_loop(RowMatrix &z, const Residual &residual, const XPart &xpart) const {
+    RowMatrix r(z.rows(), z.cols());
+    RowMatrix d(z.rows(), z.cols());
+    double previous = std::numeric_limits<double>::infinity();
+    for (int step = 0; step < kMaxRefineSteps; ++step) {
+      residual(z, r);
+      backend_->solve_into(r, d.data());
+      const double c = relative_correction(xpart(d), xpart(z));
+      if (step == 0 && c > kDivergedCorrection) return true;
+      if (c > previous) break;  // growing: keep the better iterate
+      z += d;
+      if (c <= std::numeric_limits<double>::epsilon() || c > 0.5 * previous) break;
+      previous = c;
+    }
+    return false;
+  }
+
+  bool solve_augmented(const Eigen::Ref<const RowMatrix> &b, Eigen::Map<RowMatrix> &x, bool refine) const {
+    const Eigen::Index m = m_;
+    const Eigen::Index n = n_;
+    const Eigen::Index k = b.cols();
+    RowMatrix rhs = RowMatrix::Zero(m + n, k);
+    rhs.topRows(m) = b;
+    RowMatrix z(m + n, k);
+    backend_->solve_into(rhs, z.data());
+    bool diverged = false;
+    if (refine) {
+      const double lower_right = (damp_ * damp_) / alpha_;
+      // r = [b; 0] - [[alpha I, A], [A^T, -(damp^2/alpha) I]] [s; x]
+      const auto residual = [&](const RowMatrix &zz, RowMatrix &r) {
+        r.topRows(m) = b - alpha_ * zz.topRows(m) - mat_ * zz.bottomRows(n);
+        r.bottomRows(n) = lower_right * zz.bottomRows(n) - at_ * zz.topRows(m);
+      };
+      const auto xpart = [&](const RowMatrix &v) { return v.bottomRows(n); };
+      diverged = refine_loop(z, residual, xpart);
+    }
+    x = z.bottomRows(n);
+    return diverged;
+  }
+
+  bool solve_normal(const Eigen::Ref<const RowMatrix> &b, Eigen::Map<RowMatrix> &x, bool refine) const {
+    const RowMatrix atb = at_ * b;
+    RowMatrix z(n_, b.cols());
+    backend_->solve_into(atb, z.data());
+    bool diverged = false;
+    if (refine) {
+      // r = A^T (b - A x) - damp^2 x: the residual of the normal equations computed from A itself,
+      // never from the rounded A^T A.
+      const double d2 = damp_ * damp_;
+      const auto residual = [&](const RowMatrix &zz, RowMatrix &r) {
+        const RowMatrix res = b - mat_ * zz;
+        r = at_ * res - d2 * zz;
+      };
+      const auto xpart = [](const RowMatrix &v) -> const RowMatrix & { return v; };
+      diverged = refine_loop(z, residual, xpart);
+    }
+    x = z;
+    return diverged;
+  }
+
+  static double max_abs(const Sparse &a) {
+    double v = 0.0;
+    for (Eigen::Index i = 0; i < a.nonZeros(); ++i) v = std::max(v, std::abs(a.valuePtr()[i]));
+    return v;
+  }
+
+  std::string factor_augmented(const Sparse &a, double alpha) {
+    alpha_ = alpha > 0.0 ? alpha : default_alpha(a);
+    const int m = static_cast<int>(m_);
+    const int n = static_cast<int>(n_);
+    mat_ = a;
+    at_ = a.transpose();  // column i is row i of A, row indices sorted
+    const Sparse &at = at_;
+    // Lower triangle of the augmented matrix, built column by column.
+    const Eigen::Index nnz = m_ + at.nonZeros() + n_;
+    if (nnz > std::numeric_limits<int>::max()) return "augmented system exceeds the 32-bit index range";
+    Sparse k(m + n, m + n);
+    k.resizeNonZeros(nnz);
+    int *outer = k.outerIndexPtr();
+    int *inner = k.innerIndexPtr();
+    double *val = k.valuePtr();
+    int pos = 0;
+    for (int i = 0; i < m; ++i) {
+      outer[i] = pos;
+      inner[pos] = i;
+      val[pos++] = alpha_;
+      for (Sparse::InnerIterator it(at, i); it; ++it) {
+        inner[pos] = m + static_cast<int>(it.row());
+        val[pos++] = it.value();
+      }
+    }
+    const double lower_right = -(damp_ * damp_) / alpha_;
+    for (int j = 0; j < n; ++j) {
+      outer[m + j] = pos;
+      inner[pos] = m + j;
+      val[pos++] = lower_right;
+    }
+    outer[m + n] = pos;
+
+    backend_->analyze(k);
+    backend_->factorize(k, 0.0);
+    if (backend_->info() != Eigen::Success) {
+      return "augmented system is singular: a is rank deficient; use damp > 0 or method='qr'";
+    }
+    // With full column rank (or damp > 0) the augmented matrix has m positive and n negative
+    // eigenvalues; anything else means A^T A + damp^2 I is singular to working precision.
+    const auto in = backend_->inertia();
+    if (in[0] != m_ || in[1] != n_ || in[2] != 0) {
+      return "a is rank deficient (augmented system inertia is (" + std::to_string(in[0]) + ", " +
+             std::to_string(in[1]) + ", " + std::to_string(in[2]) + "), expected (" + std::to_string(m_) + ", " +
+             std::to_string(n_) + ", 0)); use damp > 0 or method='qr'";
+    }
+    return {};
+  }
+
+  // alpha = max |a_ij|: every 1x1 pivot on the residual block then passes the threshold test, so
+  // the multifrontal factorization keeps its fill-reducing order (a small alpha near sigma_min
+  // conditions the system better but forces 2x2 and delayed pivots: 10-13x more fill measured).
+  // The accuracy a small alpha would give is recovered by iterative refinement instead.
+  static double default_alpha(const Sparse &a) {
+    const double v = max_abs(a);
+    return v > 0.0 ? v : 1.0;
+  }
+
+  std::string factor_normal(const Sparse &a) {
+    mat_ = a;
+    at_ = a.transpose();
+    Sparse ata = at_ * a;
+    ata.makeCompressed();
+    backend_->analyze(ata);
+    backend_->factorize(ata, damp_ * damp_);
+    const char *msg =
+        "a is rank deficient or too ill-conditioned for the normal equations; "
+        "use method='augmented' or 'qr', or damp > 0";
+    if (backend_->info() != Eigen::Success) return msg;
+    // For a positive definite matrix every LDL^T pivot lies between its extreme eigenvalues, so
+    // a pivot ratio below eps proves cond(A^T A + damp^2 I) > 1/eps: the normal equations cannot
+    // give a single correct digit, so refuse rather than return noise.
+    const Sparse d = backend_->factor_D();
+    const Vector diag = d.diagonal();
+    const double dmax = diag.maxCoeff();
+    const double dmin = diag.minCoeff();
+    if (!(dmin > std::numeric_limits<double>::epsilon() * dmax)) return msg;
+    return {};
+  }
+
+  std::string factor_qr(const Sparse &a) {
+    if (damp_ > 0.0) {
+      // [A; damp I]: each column gets one extra entry in row m + j.
+      Sparse stacked(m_ + n_, n_);
+      stacked.reserve(column_counts(a, 1));
+      for (Eigen::Index j = 0; j < n_; ++j) {
+        for (Sparse::InnerIterator it(a, j); it; ++it) stacked.insert(it.row(), j) = it.value();
+        stacked.insert(m_ + j, j) = damp_;
+      }
+      stacked.makeCompressed();
+      qr_ = std::make_unique<LeastSquaresQR>(stacked);
+    } else {
+      qr_ = std::make_unique<LeastSquaresQR>(a);
+    }
+    if (!qr_->ok()) return "sparse QR factorization failed";
+    return {};
+  }
+
+  static Eigen::VectorXi column_counts(const Sparse &a, int extra) {
+    Eigen::VectorXi c(a.cols());
+    for (Eigen::Index j = 0; j < a.cols(); ++j) {
+      c[j] = a.outerIndexPtr()[j + 1] - a.outerIndexPtr()[j] + extra;
+    }
+    return c;
+  }
+
+  std::string method_;
+  double damp_ = 0.0;
+  double alpha_ = 0.0;
+  Eigen::Index m_ = 0;
+  Eigen::Index n_ = 0;
+  std::unique_ptr<CholeskyBackend> backend_;  // augmented, normal
+  Sparse mat_;                                // augmented, normal: A, for refinement residuals
+  Sparse at_;                                 // augmented, normal: A^T
+  std::unique_ptr<LeastSquaresQR> qr_;        // qr
+};
+
 // Sparse @ dense with a row-major right-hand side and result, so every nonzero A(i, j) touches a
 // contiguous row of k values: CSR gathers into output row i, CSC scatters from B row j. (Eigen's
 // generic sparse * dense kernel walks one column of B at a time, which strides through row-major
@@ -1845,5 +2300,16 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("mode", &SparseCholesky::mode)
       .def_property_readonly("ordering", &SparseCholesky::ordering)
       .def_property_readonly("shift", &SparseCholesky::shift);
+  py::class_<SparseLeastSquares>(m, "SparseLeastSquares")
+      .def(py::init<py::object, const std::string &, double, double>(), py::arg("a"),
+           py::arg("method") = "augmented", py::arg("damp") = 0.0, py::arg("alpha") = 0.0)
+      .def("solve", &SparseLeastSquares::solve, py::arg("b"), py::arg("refine") = true)
+      .def_property_readonly("shape",
+                             [](const SparseLeastSquares &self) { return py::make_tuple(self.rows(), self.cols()); })
+      .def_property_readonly("method", &SparseLeastSquares::method)
+      .def_property_readonly("damp", &SparseLeastSquares::damp)
+      .def_property_readonly("alpha", &SparseLeastSquares::alpha)
+      .def_property_readonly("factor_nnz", &SparseLeastSquares::factor_nnz)
+      .def_property_readonly("rank", &SparseLeastSquares::rank);
   m.def("build_config", &core_build_config);
 }

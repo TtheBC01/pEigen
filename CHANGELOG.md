@@ -7,6 +7,19 @@ All notable changes to pEigen are documented here. The project follows
 
 ### Added
 
+- `sparse.lstsq(a, b, method=..., damp=0.0)` and the reusable `sparse.SparseLeastSquares`
+  (also `decomp.SparseLeastSquares`): sparse least squares, minimizing
+  `||A x - b||^2 + damp^2 ||x||^2`. Methods:
+  - `"augmented"` (default): multifrontal LDLᵀ of the augmented system. Never forms `AᵀA`, so
+    one dense row costs 5 ms instead of 11.6 s with `"normal"` at n = 4,900.
+  - `"normal"`: Cholesky of `AᵀA + damp²I`.
+  - `"qr"`: Eigen `SparseQR`, with the rows first matched to the COLAMD-ordered columns. Without
+    that, Eigen's SparseQR fills R almost completely on matrices whose rows are in arbitrary
+    order (500× slower in a measured case).
+
+  `"augmented"` and `"normal"` refine iteratively to dense-QR accuracy while cond(A) is below
+  about 1e7, and raise `LinAlgError` beyond that, or on rank deficiency with `damp=0`. `"qr"`
+  handles both cases.
 - `SparseCholesky.L()`, `D()` and `P()`: the factors as SciPy CSC matrices and the fill-reducing
   permutation as an index array, with `(A + shift*I)[p][:, p] == L @ D @ L.T` (scikit-sparse's
   convention) for every mode. `L` stores its diagonal (unit except for `llt`); `D` is diagonal, has

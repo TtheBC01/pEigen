@@ -303,6 +303,88 @@ def cholesky(a, *, mode: str = "ldlt", ordering: str = "amd", lower: bool = True
     return SparseCholesky(a, mode=mode, ordering=ordering, lower=lower, shift=shift)
 
 
+class SparseLeastSquares:
+    """Reusable sparse least-squares solver: minimizes ``||A x - b||^2 + damp^2 ||x||^2``.
+
+    Factorizes ``a`` (``m x n``, any SciPy sparse format) once; :meth:`solve` then handles any
+    number of right-hand sides. ``method`` picks the factorization:
+
+    - ``"augmented"`` (default): multifrontal LDL^T (Eigen ``MultifrontalLDLT``) of the symmetric
+      indefinite system ``[[alpha*I, A], [A^T, -(damp^2/alpha)*I]] [r/alpha; x] = [b; 0]`` with
+      ``alpha = max|a_ij|``. Never forms ``A^T A``, so a few dense rows (a constraint that touches
+      every unknown) stay cheap.
+    - ``"normal"``: sparse Cholesky (Eigen ``SimplicialLDLT``) of ``A^T A + damp^2 I``. About as fast
+      as ``"augmented"`` on problems whose rows are all short, but one dense row makes ``A^T A``
+      dense.
+    - ``"qr"``: sparse Householder QR (Eigen ``SparseQR``) of ``A``, or of ``[A; damp*I]``. pEigen
+      permutes the rows so that every column is pivoted on a row with an entry in it (Eigen's
+      SparseQR fills in almost completely without that). It works on ``A`` directly, so it stays
+      accurate beyond the conditioning limit of the other two methods, and it is the only method
+      that accepts a rank-deficient ``A`` with ``damp=0``. It is much slower (40-120x in our tests,
+      growing with size) and loses accuracy when row scales differ by many orders of magnitude.
+
+    ``"augmented"`` and ``"normal"`` square the condition number in their factorization, so
+    :meth:`solve` applies iterative refinement (residuals computed from ``A`` itself), which brings
+    them to the accuracy of a dense QR solve while ``cond(A)`` is below roughly ``1e7``. Beyond that
+    refinement cannot converge and :meth:`solve` raises ``numpy.linalg.LinAlgError``; use
+    ``method="qr"`` or a positive ``damp``. They also raise ``LinAlgError`` at construction if ``A``
+    is rank deficient (including wide ``A``, ``m < n``) and ``damp == 0``.
+
+    With ``method="qr"`` and a rank-deficient ``A``, :meth:`solve` returns a basic solution (one
+    with ``n - rank`` entries set to zero), not the minimum-norm one; use
+    :meth:`peigen.decomp.SVD.solve` or ``damp > 0`` for that.
+    """
+
+    def __init__(self, a, *, method: str = "augmented", damp: float = 0.0):
+        sp = _require_scipy()
+        if not sp.issparse(a):
+            a = sp.csc_matrix(a)
+        self._impl = _core.SparseLeastSquares(a, method, float(damp), 0.0)
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return tuple(self._impl.shape)
+
+    @property
+    def method(self) -> str:
+        return self._impl.method
+
+    @property
+    def damp(self) -> float:
+        return self._impl.damp
+
+    @property
+    def factor_nnz(self) -> int:
+        """Stored nonzeros of the factor: ``L`` for ``"augmented"`` and ``"normal"``, ``R`` for ``"qr"``."""
+        return int(self._impl.factor_nnz)
+
+    @property
+    def rank(self) -> int | None:
+        """Numerical rank of ``A`` (or ``[A; damp*I]``) found by ``method="qr"``; ``None`` for the
+        other methods, which require full rank (or ``damp > 0``)."""
+        return self._impl.rank
+
+    def solve(self, b, *, refine: bool = True):
+        """Return ``x`` minimizing ``||A x - b||^2 + damp^2 ||x||^2``.
+
+        ``b`` has shape ``(m,)`` (returns ``(n,)``) or ``(m, k)`` (returns ``(n, k)``, one problem
+        per column). ``refine=False`` skips iterative refinement for ``"augmented"`` and
+        ``"normal"``: fewer solves, but the accuracy of the plain factorization (errors near
+        ``cond(A)^2 * eps``) and no ill-conditioning check. ``"qr"`` never refines.
+        """
+        rhs, squeezed = _as_2d_rhs(b)
+        x = self._impl.solve(rhs, bool(refine))
+        return x[:, 0] if squeezed else x
+
+
+def lstsq(a, b, *, method: str = "augmented", damp: float = 0.0, refine: bool = True):
+    """Solve the sparse least-squares problem ``min ||a x - b||^2 + damp^2 ||x||^2``.
+
+    One-shot form of :class:`SparseLeastSquares` (see it for ``method``, ``damp`` and errors).
+    """
+    return SparseLeastSquares(a, method=method, damp=damp).solve(b, refine=refine)
+
+
 def to_dense(a):
     """Convert sparse matrix to dense ndarray."""
     return np.asarray(a.toarray(), dtype=np.float64)

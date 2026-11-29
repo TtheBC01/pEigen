@@ -227,6 +227,37 @@ x, lam = sol[:n], sol[n:]
 print(f&quot;constraint violation: {np.abs(A @ x - b).max():.1e}&quot;)</code></pre></div>
 <div class="output">Output:<pre>(500, 50, 0)
 constraint violation: 1.8e-15</pre></div>
+<h3 id="sparse-lstsq">Sparse least squares: a surface from its slopes</h3>
+<p>Gradient-domain reconstruction: many more equations than unknowns, solved in the least-squares sense. <code>sparse.lstsq</code> factors the augmented system once; <code>damp=</code> would add ridge regularization, and <code>method="qr"</code> handles matrices too ill-conditioned for the default.</p>
+<div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np
+import scipy.sparse as sp
+from peigen import sparse
+
+# Recover a height field on a 200 x 200 grid from noisy slope measurements
+# (finite differences) plus 50 point measurements of the height itself.
+m = 200
+t = np.linspace(-1, 1, m)
+h_true = np.exp(-4 * (t[:, None] ** 2 + t[None, :] ** 2)).ravel()
+
+d = sp.diags([-1.0, 1.0], [0, 1], shape=(m - 1, m))
+G = sp.vstack([sp.kron(d, sp.eye(m)), sp.kron(sp.eye(m), d)])   # gradient operator
+rng = np.random.default_rng(0)
+pts = rng.choice(m * m, 50, replace=False)
+S = sp.csr_matrix((np.ones(50), (np.arange(50), pts)), shape=(50, m * m))
+
+A = sp.vstack([G, S]).tocsc()                                    # 79,650 x 40,000
+b = np.concatenate([G @ h_true + 1e-3 * rng.standard_normal(G.shape[0]), h_true[pts]])
+
+ls = sparse.SparseLeastSquares(A)        # method=&quot;augmented&quot;: factorize once
+h = ls.solve(b)
+print(f&quot;A is {A.shape[0]:,} x {A.shape[1]:,}; rms height error {np.sqrt(np.mean((h - h_true) ** 2)):.1e}&quot;)
+
+# Same factorization, new measurements (here: 3 noise realizations at once, one per column)
+B = np.column_stack([np.concatenate([G @ h_true + 1e-3 * rng.standard_normal(G.shape[0]), h_true[pts]])
+                     for _ in range(3)])
+print(ls.solve(B).shape)</code></pre></div>
+<div class="output">Output:<pre>A is 79,650 x 40,000; rms height error 9.3e-04
+(40000, 3)</pre></div>
 <h3 id="convdiff">Nonsymmetric systems: sparse LU and BiCGSTAB</h3>
 <p>For matrices that aren't symmetric, use a reusable sparse LU, or BiCGSTAB when a factorization is too expensive.</p>
 <div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np

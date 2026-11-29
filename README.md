@@ -9,6 +9,7 @@ pEigen is a lightweight Python package that exposes Eigen-powered dense and spar
 - Sparse routines in `peigen.sparse` (optional SciPy dependency)
 - Stateful decomposition helpers in `peigen.decomp`
 - Sparse Cholesky (`peigen.sparse.cholesky`) with no SuiteSparse/CHOLMOD dependency
+- Sparse least squares (`peigen.sparse.lstsq`), with optional ridge damping
 - Prebuilt wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS) and macOS (arm64, x86_64; Accelerate)
 
 ## Installation
@@ -171,6 +172,7 @@ Requires SciPy (`pip install "peigentux[sparse]"`). Sparse matrices are accepted
 - `solve_stats(a, b, method="cg", ...)`
 - `factorize(a, method="auto")` → `SparseFactorized`
 - `cholesky(a, mode="ldlt", ordering="amd", lower=True, shift=0.0)` → `SparseCholesky`
+- `lstsq(a, b, method="augmented", damp=0.0, refine=True)`, `SparseLeastSquares(a, method="augmented", damp=0.0)`
 - `to_dense(a)`
 - `from_coo(data, row, col, shape)`
 
@@ -350,12 +352,49 @@ L, D, p = fac.L(), fac.D(), fac.P()      # the factors: K[p][:, p] == L @ D @ L.
 - Single-RHS solves are 1.4–2× slower than CHOLMOD's on low-fill problems, and up to 3× slower on 3D meshes.
 - **`mode="multifrontal"` (experimental)** uses dense fronts, so it changes the high-fill picture: it factors 3D meshes 3–9× faster than `ldlt` (40³ grid: 10.9 s → 1.25 s) and is within about 15% of CHOLMOD's supernodal mode on 2D meshes and graphs. On 3D meshes it is still 1.3–3.7× slower than CHOLMOD with the same AMD ordering. Single-RHS solves are on par with CHOLMOD's. Solves with many right-hand sides use a supernodal blocked kernel and were the fastest of all tested solvers on every problem (32 RHS): 1.05–1.5× faster than `ldlt` on low-fill problems, 3–6× faster on 3D meshes, and 1.1–4.4× faster than CHOLMOD's best mode. That kernel's copy of `L` is built on the first many-RHS solve after each factorization, a one-time cost of 0.25–0.65× the factorization (2–9 steady-state solves), and it roughly doubles the factor's memory. `ldlt` stays the default while `multifrontal` is experimental.
 
+#### Sparse least squares (`lstsq`)
+
+Minimize `||A x - b||^2 + damp^2 ||x||^2` for a sparse `A` (`m x n`, any shape). `damp=0` is ordinary least squares; `damp > 0` adds ridge (Tikhonov) regularization, as in SciPy's `lsqr(..., damp=)`.
+
+```python
+x = sparse.lstsq(A, b)                          # method="augmented", damp=0
+x = sparse.lstsq(A, b, method="normal")
+x = sparse.lstsq(A, b, method="qr", damp=1e-3)
+
+ls = sparse.SparseLeastSquares(A)               # factorize once ...
+X = ls.solve(B)                                 # ... then solve for many right-hand sides (columns of B)
+```
+
+| `method` | Factorization | Use it when |
+|----------|---------------|-------------|
+| `"augmented"` | Multifrontal LDLᵀ (Eigen `MultifrontalLDLT`) of `[[αI, A], [Aᵀ, −(damp²/α)I]] [r/α; x] = [b; 0]`, with `α = max|aᵢⱼ|`. Default. | General use. It never forms `AᵀA`, so dense rows (a constraint touching every unknown) stay cheap. |
+| `"normal"` | Sparse Cholesky (Eigen `SimplicialLDLT`) of `AᵀA + damp²I`. | Every row of `A` is short. About as fast as `"augmented"`, with a smaller factor. |
+| `"qr"` | Sparse Householder QR (Eigen `SparseQR`) of `A`, or of `[A; damp·I]`. | `A` is too ill-conditioned for the other two (cond(A) beyond about 1e7) or rank deficient with `damp=0`. Much slower. |
+
+**Accuracy.** `"augmented"` and `"normal"` square the condition number when they factorize, so `solve` applies iterative refinement, with residuals computed from `A` itself. While cond(A) is below roughly 1e7, that makes them as accurate as a dense QR least-squares solve: 1e-16 relative error on a consistent system with cond(A) = 8e6, where the unrefined solve had 3e-5. Beyond that, refinement cannot converge, and `solve` raises `numpy.linalg.LinAlgError` naming `method="qr"` instead of returning an inaccurate answer. `"qr"` works on `A` directly. In our tests it stayed accurate to cond(A) = 3e9, but it loses accuracy when row scales differ by many orders of magnitude (weighted least squares), because Eigen's QR does not pivot rows. `refine=False` skips refinement: fewer solves, but accuracy near cond(A)²·eps and no ill-conditioning check.
+
+**Rank deficiency.** With `damp=0`, `"augmented"` and `"normal"` raise `LinAlgError` at construction when `A` is rank deficient, including any wide `A` (`m < n`). `"qr"` returns a basic solution, with `n − rank` entries set to zero, and reports the numerical rank in `.rank`. That solution is not the minimum-norm one: use `decomp.SVD(A.toarray()).solve(b)` or `damp > 0` for that. With `damp > 0` every method handles any `A`.
+
+**Eigen's SparseQR and row order.** Eigen's `SparseQR` pivots column `k` on row `k` and treats `A[k, k]` as a structural nonzero even when it is zero. On a matrix whose rows are in arbitrary order, R fills in almost completely. For a 9908 × 4900 grid problem it stored 7.9M entries instead of 82k, and the factorization took 41 s instead of 83 ms. `method="qr"` therefore orders the columns with COLAMD and matches every column to a row that has an entry in it, before calling Eigen. R then has the fill of the Cholesky factor of `AᵀA`.
+
+`SparseLeastSquares` properties: `shape`, `method`, `damp`, `factor_nnz` (stored nonzeros of `L`, or of `R` for `"qr"`), `rank` (`"qr"` only, otherwise `None`). `a` must have finite values (`ValueError` otherwise). `solve` releases the GIL. Also exported as `peigen.decomp.SparseLeastSquares`.
+
+**Performance** (Apple M1 Pro, one right-hand side; solve includes refinement):
+
+| Problem | `"augmented"` factor / solve | `"normal"` factor / solve | `"qr"` factor / solve |
+|---------|------------------------------|---------------------------|-----------------------|
+| 2D grid gradient, 20,305 × 10,000 | 9.6 ms / 1.9 ms | 7.1 ms / 1.8 ms | 424 ms / 4.0 ms |
+| 2D grid gradient, 81,627 × 40,000 | 53 ms / 12.5 ms | 54 ms / 10.5 ms | 6.3 s / 34 ms |
+| 2D grid gradient, 183,921 × 90,000 | 99 ms / 21 ms | 140 ms / 21 ms | — |
+| 2D grid gradient plus one dense row, 9,916 × 4,900 | 5.2 ms / 0.9 ms | 11.6 s / 64 ms | 52 s / 53 ms |
+
 ### `peigen.decomp`
 
 - `SVD(a, full_matrices=False)` with `.solve(b, rcond=None)`: minimum-norm least squares via the pseudoinverse. Singular values `<= rcond * max(s)` are treated as zero; `rcond` is relative, as in `numpy.linalg.lstsq`, and defaults to `eps * max(M, N)`.
 - `QR(a)`
 - `SparseFactorized(a)`
 - `SparseCholesky(a, mode="ldlt", ...)`
+- `SparseLeastSquares(a, method="augmented", damp=0.0)`
 
 ## Runtime build report
 
