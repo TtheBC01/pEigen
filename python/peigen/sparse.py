@@ -418,7 +418,9 @@ def eigsh(
     ``maxiter`` the number of restarts (default ``10 n``), and ``tol`` the relative accuracy of
     each Ritz pair (``0``: machine precision). ``v0`` sets the starting vector; without it a fixed
     seed is used, so results are reproducible. Raises ``numpy.linalg.LinAlgError`` if Lanczos does
-    not converge, if ``a - sigma M`` is singular, or if ``M`` is not positive definite.
+    not converge, if ``a - sigma M`` is singular, or if ``M`` is not positive definite. Without
+    ``sigma`` that is checked exactly (``M`` is factored); with ``sigma``, ``M`` may be singular
+    (semidefinite) and is rejected on a negative diagonal entry or any ``x`` with ``x^T M x < 0``.
     """
     sp = _require_scipy()
     if not sp.issparse(a):

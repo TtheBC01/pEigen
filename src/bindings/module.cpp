@@ -1032,19 +1032,23 @@ static py::tuple core_lstsq(const py::array_t<double, py::array::forcecast> &a,
   const Eigen::Index k = std::min(rows, cols);
   if (rcond < 0.0) rcond = std::numeric_limits<double>::epsilon();
 
-  ColMatrix x = ColMatrix::Zero(cols, nrhs);
+  // With no right-hand side, still compute the SVD (rank and s), on a dummy zero column.
+  const bool no_rhs = nrhs == 0;
+  if (no_rhs) rhs = ColMatrix::Zero(rows, 1);
+  const Eigen::Index nrhs_solve = no_rhs ? 1 : nrhs;
+  ColMatrix x = ColMatrix::Zero(cols, nrhs_solve);
   Vector s = Vector::Zero(k);
   Eigen::Index rank = 0;
   // Residual sums of squares, only for a full-rank overdetermined problem (as NumPy).
   Vector residuals(0);
-  if (k > 0 && nrhs > 0) {
+  if (k > 0) {
     if (resolved == "lapack") {
 #if defined(PEIGEN_LAPACK_ENABLED)
       const lapack_int lm = static_cast<lapack_int>(rows);
       const lapack_int ln = static_cast<lapack_int>(cols);
-      const lapack_int lk = static_cast<lapack_int>(nrhs);
+      const lapack_int lk = static_cast<lapack_int>(nrhs_solve);
       const lapack_int lda = static_cast<lapack_int>(m.outerStride());
-      ColMatrix work_b = ColMatrix::Zero(std::max(rows, cols), nrhs);
+      ColMatrix work_b = ColMatrix::Zero(std::max(rows, cols), nrhs_solve);
       work_b.topRows(rows) = rhs;
       const lapack_int ldb = static_cast<lapack_int>(work_b.outerStride());
       lapack_int lrank = 0;
@@ -1088,6 +1092,10 @@ static py::tuple core_lstsq(const py::array_t<double, py::array::forcecast> &a,
     }
   } else if (rank == cols && rows > cols) {
     residuals = rhs.colwise().squaredNorm().transpose();  // n == 0: x is empty, the residual is b
+  }
+  if (no_rhs) {
+    x.resize(cols, 0);
+    residuals.resize(0);
   }
   return py::make_tuple(assign_to_output(x), vector_to_numpy(residuals), static_cast<std::int64_t>(rank),
                         vector_to_numpy(s));
@@ -1221,6 +1229,15 @@ class DenseLU {
   }
 
   py::tuple factors(bool permute_l, bool p_indices) const { return lu_to_python(f_, permute_l, p_indices); }
+  py::array_t<double> l() const { return lu_l_to_numpy(f_); }
+  py::array_t<double> u() const { return lu_u_to_numpy(f_); }
+  py::array_t<std::int64_t> p() const {
+    const Eigen::Index rows = f_.lu.rows();
+    py::array_t<std::int64_t> out(static_cast<py::ssize_t>(rows));
+    auto *pd = out.mutable_data();
+    for (Eigen::Index i = 0; i < rows; ++i) pd[f_.perm[static_cast<std::size_t>(i)]] = i;
+    return out;
+  }
   Eigen::Index rows() const { return f_.lu.rows(); }
   Eigen::Index cols() const { return f_.lu.cols(); }
 
@@ -2445,6 +2462,7 @@ struct LanczosOutput {
   Eigen::Index restarts = 0;
   Eigen::Index op_applications = 0;
   bool converged = false;
+  bool b_indefinite = false;  // met x with x^T B x < 0: B (M) is not positive semi-definite
 };
 
 // Thick-restart Lanczos (Wu & Simon) with full B-orthogonalization, for an operator OP that is
@@ -2506,6 +2524,9 @@ static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen
     if (generalized) {
       bop(x.data(), bw.data());
       const double sq = x.dot(bw);
+      // Rounding can make x^T M x slightly negative for x in the null space of a semidefinite M;
+      // clearly negative means M is indefinite, which would silently give wrong eigenvalues.
+      if (sq < -std::sqrt(eps) * x.norm() * bw.norm()) out.b_indefinite = true;
       if (!(sq > 0.0)) return 0.0;
       norm = std::sqrt(sq);
       BV.col(j) = bw / norm;
@@ -2547,8 +2568,11 @@ static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen
   Vector theta;
   ColMatrix Y;
   std::vector<Index> pref;
+  Vector previous_wanted;
+  bool previous_breakdown = false;
   for (Index iter = 0; iter < maxiter; ++iter) {
     out.restarts = iter;
+    bool last_step_breakdown = false;
     for (Index j = l; j < m; ++j) {
       op(V.col(j).data(), generalized ? BV.col(j).data() : V.col(j).data(), w.data());
       ++out.op_applications;
@@ -2564,12 +2588,14 @@ static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen
         beta = 0.0;
         if (j + 1 < n) {
           fresh_direction(j + 1);
+          if (j + 1 == m) last_step_breakdown = true;
         } else {
           V.col(j + 1).setZero();
           if (generalized) BV.col(j + 1).setZero();
         }
       }
       if (j + 1 < m) H(j + 1, j) = H(j, j + 1) = beta;
+      if (out.b_indefinite) return out;
     }
 
     Eigen::SelfAdjointEigenSolver<ColMatrix> es(H);
@@ -2578,16 +2604,31 @@ static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen
     pref = ritz_preference(theta, which);
     const double scale = theta.cwiseAbs().maxCoeff();
     Index nconv = 0;
+    Vector wanted(k);
     for (Index c = 0; c < k; ++c) {
       const Index i = pref[static_cast<std::size_t>(c)];
+      wanted[c] = theta[i];
       const double residual = std::abs(beta * Y(m - 1, i));
-      if (residual <= tol * std::max(std::abs(theta[i]), eps23 * scale)) ++nconv;
+      // Relative accuracy tol, but never below the rounding level of the basis (~eps * ||OP||),
+      // which no residual estimate can get under reliably: for |theta| << ||OP|| (which="SM" with
+      // a shift, for example) a purely relative test would never pass.
+      if (residual <= std::max(tol * std::max(std::abs(theta[i]), eps23 * scale), 16.0 * eps * scale)) ++nconv;
     }
     out.nconv = nconv;
     if (nconv == k) {
-      out.converged = true;
-      break;
+      // A breakdown at the last step means the basis spans an invariant subspace: its Ritz pairs
+      // are exact but need not be the wanted ones (a start vector without components along them).
+      // Accept only once a cycle continued from a fresh random direction reproduces them.
+      const bool confirmed = !last_step_breakdown ||
+                             (previous_breakdown && (wanted - previous_wanted).cwiseAbs().maxCoeff() <=
+                                                        64.0 * eps * scale);
+      if (confirmed) {
+        out.converged = true;
+        break;
+      }
     }
+    previous_wanted = wanted;
+    previous_breakdown = last_step_breakdown;
     if (iter + 1 == maxiter) break;
 
     // Thick restart, keeping as many Ritz vectors as ARPACK's dsaup2 heuristic would.
@@ -2645,6 +2686,9 @@ static py::object core_eigsh(py::object a, py::object m_obj, std::optional<doubl
   if (generalized) {
     M = symmetric_sparse_input(std::move(m_obj), "M");
     if (M.rows() != n) throw py::value_error("M must have the same shape as a");
+    if (n > 0 && M.diagonal().minCoeff() < 0.0) {
+      raise_linalg_error("M must be positive (semi)definite, but it has a negative diagonal entry");
+    }
   }
   if (k < 1 || k >= n) {
     throw py::value_error("k must satisfy 1 <= k < n (got k=" + std::to_string(k) + ", n=" + std::to_string(n) +
@@ -2720,6 +2764,9 @@ static py::object core_eigsh(py::object a, py::object m_obj, std::optional<doubl
     py::gil_scoped_release release;
     res = thick_restart_lanczos(n, k, ncv, which, tol, maxiter, std::move(start), transformed, generalized,
                                 return_eigenvectors, op, bop);
+  }
+  if (res.b_indefinite) {
+    raise_linalg_error("M is not positive semi-definite (eigsh met a vector x with x^T M x < 0)");
   }
   if (!res.converged) {
     raise_linalg_error("eigsh did not converge: " + std::to_string(res.nconv) + " of " + std::to_string(k) +
@@ -3170,6 +3217,9 @@ PYBIND11_MODULE(_core, m) {
       .def("slogdet", &DenseLU::slogdet)
       .def("det", &DenseLU::det)
       .def("factors", &DenseLU::factors, py::arg("permute_l") = false, py::arg("p_indices") = false)
+      .def("l", &DenseLU::l)
+      .def("u", &DenseLU::u)
+      .def("p", &DenseLU::p)
       .def_property_readonly("shape", [](const DenseLU &self) { return py::make_tuple(self.rows(), self.cols()); });
 
   py::class_<DenseCholesky>(m, "DenseCholesky")

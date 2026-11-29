@@ -172,7 +172,7 @@ L = linalg.cholesky(S)                # S = L @ L.T, reads the lower triangle (n
 U = linalg.cholesky(S, upper=True)    # S = U.T @ U, reads the upper triangle
 P, L, U = linalg.lu(A)                # A = P @ L @ U, any shape (scipy.linalg.lu)
 p, L, U = linalg.lu(A, p_indices=True)  # A = L[p] @ U
-sign, logdet = linalg.slogdet(A)      # det(A) = sign * exp(logdet), no overflow
+sign, logdet = linalg.slogdet(A)      # det(A) = sign * exp(logdet), no overflow; also .sign, .logabsdet
 Ainv = linalg.inv(A)
 
 lu = decomp.LU(A)                     # factor once (LAPACK dgetrf) ...
@@ -195,7 +195,7 @@ On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (m
 
 #### General eigenproblem (`eig`)
 
-`eig(a)` returns `(w, v)` with `a @ v[:, i] == w[i] * v[:, i]`, and `eigvals(a)` only `w`, as in NumPy: real arrays when every eigenvalue is real, complex otherwise; eigenvectors have unit 2-norm; eigenvalues are not sorted. LAPACK `dgeev`, or Eigen's `EigenSolver` (about 4× slower than LAPACK at n = 1024). Input with infs or NaNs raises `LinAlgError`. For symmetric matrices use `eigh`.
+`eig(a)` returns the named tuple `(eigenvalues, eigenvectors)` with `a @ v[:, i] == w[i] * v[:, i]`, and `eigvals(a)` only the eigenvalues, as in NumPy: always complex (NumPy 2.5 and later; earlier NumPy returned real arrays when every eigenvalue was real, so take `.real` if you relied on that); eigenvectors have unit 2-norm; eigenvalues are not sorted. LAPACK `dgeev`, or Eigen's `EigenSolver` (about 4× slower than LAPACK at n = 1024). Input with infs or NaNs raises `LinAlgError`. For symmetric matrices use `eigh`.
 
 **Performance** relative to NumPy (SciPy for `lu`), `method="auto"`, Apple M1 Pro, median of 5 runs (`python benchmarks/bench_dense.py --factorizations`):
 
@@ -469,7 +469,7 @@ It runs a thick-restart Lanczos method (Wu and Simon) with full reorthogonalizat
 | `tol` | Relative accuracy of each Ritz pair; `0` means machine precision. |
 | `v0` | Starting vector. Without it, a fixed seed is used, so results are reproducible. |
 
-Eigenvalues come back in ascending order. `A` and `M` must be symmetric with both triangles stored (checked, `ValueError` otherwise) and finite. `LinAlgError` is raised if `A − σM` is singular (`sigma` is an eigenvalue: move it slightly), if `M` is not positive definite, or if Lanczos does not converge within `maxiter` restarts. The whole computation releases the GIL.
+Eigenvalues come back in ascending order. `A` and `M` must be symmetric with both triangles stored (checked, `ValueError` otherwise) and finite. `LinAlgError` is raised if `A − σM` is singular (`sigma` is an eigenvalue: move it slightly), if `M` is not positive definite, or if Lanczos does not converge within `maxiter` restarts. Without `sigma`, `M` is factored, so its definiteness is checked exactly. With `sigma` only `A − σM` is factored, and `M` may be singular (positive semidefinite, as in ARPACK); a negative diagonal entry, or any vector with `xᵀMx < 0` met during Lanczos, raises instead of returning wrong eigenvalues. The whole computation releases the GIL.
 
 Like ARPACK, it is a single-vector method, so an eigenvalue of high multiplicity is hard for it. A few copies are found (the square-grid Laplacian's double eigenvalues are), but dozens of copies of one eigenvalue next to `sigma`, as at λ = 4 of an `m × m` grid Laplacian, can take thousands of restarts with either code.
 

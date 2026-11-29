@@ -106,15 +106,15 @@ class LU:
     @property
     def p(self):
         """Row indices with ``a = L[p] @ U`` (SciPy's ``p_indices`` convention)."""
-        return self._impl.factors(False, True)[0]
+        return self._impl.p()
 
     @property
     def L(self):
-        return self._impl.factors(False, False)[1]
+        return self._impl.l()
 
     @property
     def U(self):
-        return self._impl.factors(False, False)[2]
+        return self._impl.u()
 
 
 class Cholesky:

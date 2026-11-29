@@ -2,10 +2,26 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 
 from . import _core
 from ._utils import as_real_float64
+
+
+class SlogdetResult(NamedTuple):
+    """``(sign, logabsdet)``, as NumPy's ``slogdet`` result."""
+
+    sign: float
+    logabsdet: float
+
+
+class EigResult(NamedTuple):
+    """``(eigenvalues, eigenvectors)``, as NumPy's ``eig`` result."""
+
+    eigenvalues: np.ndarray
+    eigenvectors: np.ndarray
 
 
 def _as_2d_float64(a: np.ndarray | list[float] | list[list[float]]) -> np.ndarray:
@@ -133,9 +149,9 @@ def slogdet(a, *, method: str = "auto"):
     """``(sign, logabsdet)`` of a square matrix, as ``numpy.linalg.slogdet``.
 
     ``sign * exp(logabsdet)`` is the determinant, without overflow or underflow. A singular matrix
-    gives ``(0.0, -inf)``.
+    gives ``(0.0, -inf)``. Returns a named tuple with fields ``sign`` and ``logabsdet``.
     """
-    return _core.slogdet(_as_2d_float64(a), method)
+    return SlogdetResult(*_core.slogdet(_as_2d_float64(a), method))
 
 
 def inv(a, *, method: str = "auto"):
@@ -200,13 +216,16 @@ def pinv(a, rcond=None, hermitian: bool = False):
 def eig(a, *, method: str = "auto"):
     """Eigenvalues and right eigenvectors of a general square matrix, as ``numpy.linalg.eig``.
 
-    Returns ``(w, v)`` with ``a @ v[:, i] == w[i] * v[:, i]``. Both are real when every eigenvalue
-    is real and complex otherwise; eigenvectors have unit 2-norm. Eigenvalues are not sorted. LAPACK
-    ``dgeev`` (or Eigen's ``EigenSolver``).
+    Returns a named tuple ``(eigenvalues, eigenvectors)`` with
+    ``a @ v[:, i] == w[i] * v[:, i]``. Both are always complex, as in NumPy 2.5 and later (earlier
+    NumPy returned real arrays when every eigenvalue was real; take ``.real`` for that).
+    Eigenvectors have unit 2-norm. Eigenvalues are not sorted. LAPACK ``dgeev`` (or Eigen's
+    ``EigenSolver``).
     """
-    return _core.eig(_as_2d_float64(a), True, method)
+    w, v = _core.eig(_as_2d_float64(a), True, method)
+    return EigResult(w.astype(np.complex128, copy=False), v.astype(np.complex128, copy=False))
 
 
 def eigvals(a, *, method: str = "auto"):
-    """Eigenvalues of a general square matrix, as ``numpy.linalg.eigvals`` (real or complex)."""
-    return _core.eig(_as_2d_float64(a), False, method)
+    """Eigenvalues of a general square matrix, as ``numpy.linalg.eigvals``: always complex."""
+    return _core.eig(_as_2d_float64(a), False, method).astype(np.complex128, copy=False)

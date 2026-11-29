@@ -180,7 +180,8 @@ def test_eig_complex_and_real(method):
     npt.assert_allclose(np.sort_complex(linalg.eigvals(a, method=method)), np.sort_complex(w), atol=1e-11)
     tri = np.triu(rand((8, 8), 13))  # real eigenvalues: the diagonal
     w, v = linalg.eig(tri, method=method)
-    assert w.dtype == np.float64 and v.dtype == np.float64
+    assert w.dtype == v.dtype == np.complex128  # always complex, as NumPy >= 2.5
+    npt.assert_array_equal(w.imag, 0.0)
     npt.assert_allclose(np.sort(w), np.sort(np.diag(tri)), atol=1e-13)
     npt.assert_allclose(tri @ v, v * w, atol=1e-12)
     rot = np.array([[0.0, -1.0], [1.0, 0.0]])
@@ -197,6 +198,25 @@ def test_eig_errors_and_empty(method):
         linalg.eigvals(bad, method=method)
     w, v = linalg.eig(np.zeros((0, 0)), method=method)
     assert w.shape == (0,) and v.shape == (0, 0)
+
+
+def test_result_types_match_numpy():
+    a = rand((5, 5), 30)
+    r = linalg.eig(a)
+    assert type(r).__name__ == "EigResult" and r.eigenvalues is r[0] and r.eigenvectors is r[1]
+    assert linalg.eigvals(np.eye(3)).dtype == np.linalg.eigvals(np.eye(3)).dtype
+    sd = linalg.slogdet(a)
+    assert type(sd).__name__ == "SlogdetResult" and sd.sign == np.linalg.slogdet(a).sign
+    npt.assert_allclose(sd.logabsdet, np.linalg.slogdet(a).logabsdet, rtol=1e-13)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_lstsq_without_right_hand_side_still_reports_rank(method):
+    a = np.eye(3)[:, :2]
+    x, res, rank, s = linalg.lstsq(a, np.zeros((3, 0)), method=method)
+    xn, resn, rankn, sn = np.linalg.lstsq(a, np.zeros((3, 0)))
+    assert x.shape == xn.shape and res.shape == resn.shape and rank == rankn == 2
+    npt.assert_allclose(s, sn)
 
 
 def test_eigvalsh_alias():
@@ -225,6 +245,9 @@ def test_decomp_lu(method):
     assert lu.slogdet()[0] == np.linalg.slogdet(a).sign and lu.shape == (20, 20)
     with pytest.raises(np.linalg.LinAlgError, match="singular"):
         decomp.LU(np.ones((3, 3)), method=method).solve(np.ones(3))
+    tall = decomp.LU(rand((3000, 4), 18), method=method)  # L, U and p without the 3000 x 3000 P
+    npt.assert_allclose(tall.L[tall.p] @ tall.U, rand((3000, 4), 18), atol=1e-13)
+    assert tall.U.shape == (4, 4) and tall.L.shape == (3000, 4)
     wide = decomp.LU(rand((3, 5)), method=method)
     npt.assert_allclose(wide.P @ wide.L @ wide.U, rand((3, 5)), atol=1e-13)
     with pytest.raises(ValueError, match="square"):

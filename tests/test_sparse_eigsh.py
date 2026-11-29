@@ -153,6 +153,40 @@ def test_diagonal_matrix_invariant_subspaces():
     npt.assert_allclose(w, d[-4:], atol=1e-12)
 
 
+def test_start_vector_in_an_invariant_subspace_of_size_ncv():
+    # Lanczos from v0 spans exactly the 20 smallest eigenvectors and breaks down at the last step
+    # of the first cycle; that subspace's Ritz pairs are exact but not the wanted ones.
+    d = np.arange(1.0, 101.0)
+    v0 = np.zeros(100)
+    v0[:20] = np.random.default_rng(0).random(20)
+    w = sparse.eigsh(sp.diags(d).tocsc(), 3, which="LA", v0=v0, ncv=20, return_eigenvectors=False)
+    npt.assert_allclose(w, [98.0, 99.0, 100.0], atol=1e-12)
+    # ... while a matrix whose every Lanczos step breaks down still converges.
+    npt.assert_allclose(sparse.eigsh(sp.eye(50).tocsc(), 3, return_eigenvectors=False), 1.0)
+    npt.assert_allclose(sparse.eigsh(sp.eye(50).tocsc(), 3, sigma=0.5, return_eigenvectors=False), 1.0)
+
+
+def test_far_from_sigma_converges():
+    # which="SM" with a shift asks for the smallest 1 / (lambda - sigma): the eigenvalues farthest
+    # from sigma. They are tiny next to ||OP||, so a purely relative residual test never passed.
+    a = laplacian_2d(12)
+    dense = np.linalg.eigvalsh(a.toarray())
+    for k in (5, 6, 8):
+        w = sparse.eigsh(a, k, sigma=1.3, which="SM", return_eigenvectors=False)
+        npt.assert_allclose(w, np.sort(dense[np.argsort(-np.abs(dense - 1.3))[:k]]), rtol=1e-10)
+
+
+def test_indefinite_mass_matrix_raises_with_sigma():
+    rng = np.random.default_rng(0)
+    a = sp.diags(rng.uniform(1, 5, 40)).tocsc()
+    negative_diagonal = sp.diags([1.0] * 39 + [-1.0]).tocsc()
+    with pytest.raises(np.linalg.LinAlgError, match="positive"):
+        sparse.eigsh(a, 3, M=negative_diagonal, sigma=2.0)
+    indefinite = sp.block_diag([sp.csr_matrix([[1.0, 2.0], [2.0, 1.0]])] * 20).tocsc()  # positive diagonal
+    with pytest.raises(np.linalg.LinAlgError, match="positive semi-definite"):
+        sparse.eigsh(a, 3, M=indefinite, sigma=2.0)
+
+
 def test_errors():
     n = A.shape[0]
     with pytest.raises(ValueError, match="k must"):
@@ -177,8 +211,11 @@ def test_errors():
     bad.data[0] = np.nan
     with pytest.raises(ValueError, match="non-finite"):
         sparse.eigsh(bad, 2)
-    with pytest.raises(np.linalg.LinAlgError, match="positive definite"):
+    with pytest.raises(np.linalg.LinAlgError, match="positive"):
         sparse.eigsh(A, 2, M=-sp.eye(n).tocsc())
+    indefinite = sp.block_diag([sp.csr_matrix([[1.0, 2.0], [2.0, 1.0]])] * (n // 2) + [sp.eye(n % 2)]).tocsc()
+    with pytest.raises(np.linalg.LinAlgError, match="positive definite"):
+        sparse.eigsh(A, 2, M=indefinite)  # no sigma: M is factored and its inertia checked
     sq = laplacian_2d(30)  # 4 is an exact eigenvalue of the square-grid Laplacian
     with pytest.raises(np.linalg.LinAlgError, match="singular"):
         sparse.eigsh(sq, 2, sigma=4.0)
