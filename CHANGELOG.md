@@ -5,6 +5,14 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-11-29
+
+Sparse least squares, the factors of a sparse Cholesky factorization, an incomplete Cholesky
+preconditioner for CG, faster sparse products, and a fix for iterative solves that could report
+success with an inaccurate answer. No breaking changes. The default `sparse.lstsq` method runs
+on the multifrontal LDLᵀ factorization, which is still marked experimental in
+`sparse.cholesky`.
+
 ### Added
 
 - `sparse.lstsq(a, b, method=..., damp=0.0)` and the reusable `sparse.SparseLeastSquares`
@@ -143,6 +151,7 @@ the import name is still `peigen`. The unrelated `peigen` project on PyPI is not
 Boost.Python bindings exposing `dense_matrix` / `sparse_matrix` objects and decomposition methods
 (module `libpeigen`), built from source only and never published to PyPI. Not maintained.
 
-[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/TtheBC01/pEigen/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/TtheBC01/pEigen/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/TtheBC01/pEigen/releases/tag/v2.0.0

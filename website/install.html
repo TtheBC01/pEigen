@@ -59,9 +59,9 @@
       <h2>Install with pip</h2>
       <p>The dense routines need only NumPy:</p>
       <div class="code-block"><span class="lang">bash</span><pre><code class="language-bash">pip install peigentux</code></pre></div>
-      <p>The sparse routines (<code>peigen.sparse</code>, sparse Cholesky, iterative solvers) also need SciPy. The <code>sparse</code> extra installs it:</p>
+      <p>The sparse routines (<code>peigen.sparse</code>: sparse Cholesky, least squares, iterative solvers) also need SciPy. The <code>sparse</code> extra installs it:</p>
       <div class="code-block"><span class="lang">bash</span><pre><code class="language-bash">pip install "peigentux[sparse]"</code></pre></div>
-      <p>To pin it in a project, add <code>peigentux&gt;=2.1</code> to your requirements or to <code>dependencies</code> in <code>pyproject.toml</code>. With uv: <code>uv add "peigentux[sparse]"</code>.</p>
+      <p>To pin it in a project, add <code>peigentux&gt;=2.2</code> to your requirements or to <code>dependencies</code> in <code>pyproject.toml</code>. With uv: <code>uv add "peigentux[sparse]"</code>.</p>
     </section>
 
     <section id="platforms">
@@ -91,7 +91,7 @@
       <div class="output">Example output on macOS (Apple silicon):
 <pre>pEigen build configuration
 --------------------------
-version:               2.1.0
+version:               2.2.0
 eigen_version:         5.0.1-dev+master
 build_type:            Release
 blas_enabled:          True
