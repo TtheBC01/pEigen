@@ -21,6 +21,23 @@ All notable changes to pEigen are documented here. The project follows
 - `decomp.LU` and `decomp.Cholesky`: reusable dense factorizations with `solve`, determinants and
   the factors.
 - `linalg.eigvalsh`, NumPy's name for `eighvals`.
+- `sparse.solve(method="minres")`: MINRES for symmetric indefinite systems, the case between CG
+  (positive definite only) and the nonsymmetric solvers. `preconditioner="jacobi"` scales by
+  `1 / |diag(A)|`, which stays positive definite as MINRES requires. 1.2–3.6× faster than SciPy's
+  `minres` at the same true residual (at the same `rtol`, SciPy's stopping test, relative to
+  `‖A‖‖x‖`, left residuals 1e-5 to 1e-3 on the benchmark problems).
+- `sparse.solve(method="gmres", restart=30)`: restarted GMRES for nonsymmetric systems, with
+  `preconditioner="none"`, `"jacobi"` or `"ilu"` (IncompleteLUT). Up to 5.7× faster than SciPy's
+  `gmres` unpreconditioned (on par at n = 16,384) and 1.7–2.2× with ILU.
+- `sparse.solve_stats` accepts every iterative method (`"cg"`, `"minres"`, `"gmres"`,
+  `"bicgstab"`), not only CG.
+- `peigen.__version__`, the installed version as a PEP 440 string. `build_config()["version"]` now
+  keeps pre-release and dev suffixes too (it reported `2.3.0rc1` as `2.3.0`).
+
+### Changed
+
+- Asking for a preconditioner a method doesn't support raises `ValueError` naming the methods
+  that take one (it used to say only CG did).
 
 ## [2.2.0] - 2026-11-29
 

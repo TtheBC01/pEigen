@@ -47,6 +47,14 @@ ADV_DIFF_EPSILON = 1.0
 ADV_DIFF_VX = 1.0
 ADV_DIFF_VY = 0.5
 
+# MINRES: shifted Laplacian L - shift * I, symmetric indefinite (a few hundred negative
+# eigenvalues on the larger grids). GMRES(30) on advection–diffusion, plain and with ILU; the
+# SciPy side of the ILU rows uses spilu with the same fill factor and drop tolerance.
+MINRES_SHIFT = 0.05
+GMRES_RESTART = 30
+GMRES_ILU_FILL_FACTOR = 10
+GMRES_ILU_DROP_TOL = 1e-4
+
 
 def _timed(fn, *args, warmup: int = 3, runs: int = 10):
     for _ in range(warmup):
@@ -318,6 +326,65 @@ def _peigen_iterative_solve(method: str, a, b: np.ndarray, *, rtol: float, maxit
     return sparse.solve(a, b, method=method, tol=rtol, maxiter=maxiter)
 
 
+def shifted_laplacian_2d(nx: int, ny: int) -> sp.csc_matrix:
+    """Laplacian - shift * I (Helmholtz-type): symmetric indefinite, MINRES's use case."""
+    return (laplacian_2d(nx, ny) - MINRES_SHIFT * sp.eye(nx * ny)).tocsc()
+
+
+def _scipy_krylov(method: str, a, b: np.ndarray, *, rtol: float, maxiter: int,
+                  preconditioner: str, count: list | None = None):
+    """SciPy MINRES or GMRES(restart) with the matching preconditioner (setup included)."""
+    kwargs: dict = {"rtol": rtol}
+    if preconditioner == "ilu":
+        ilu = spla.spilu(a.tocsc(), drop_tol=GMRES_ILU_DROP_TOL, fill_factor=GMRES_ILU_FILL_FACTOR)
+        kwargs["M"] = spla.LinearOperator(a.shape, matvec=ilu.solve)
+
+    def _count(_arg):
+        count[0] += 1
+
+    if method == "minres":
+        if count is not None:
+            kwargs["callback"] = _count
+        return spla.minres(a, b, maxiter=maxiter, **kwargs)
+    if count is not None:
+        kwargs.update(callback=_count, callback_type="pr_norm")  # one call per inner iteration
+    # SciPy's gmres maxiter counts restart cycles; pEigen's counts inner iterations.
+    return spla.gmres(a, b, restart=GMRES_RESTART, maxiter=-(-maxiter // GMRES_RESTART), **kwargs)
+
+
+def _krylov_row(method: str, preconditioner: str, label: str, a, b: np.ndarray, maxiter: int):
+    # SciPy's minres stops on a residual relative to ||A|| ||x||, not ||b||: at rtol=1e-8 its true
+    # relative residual here is 1e-5 to 1e-3. Tighten its rtol until it reaches SOLVE_RTOL, so the
+    # timings compare equally accurate answers.
+    opts = {"rtol": SOLVE_RTOL, "maxiter": maxiter, "preconditioner": preconditioner}
+    while True:
+        count = [0]
+        x, info = _scipy_krylov(method, a, b, count=count, **opts)
+        scipy_resid = _relative_residual(a, x, b)
+        scipy_ok = info == 0 and scipy_resid <= SOLVE_RTOL
+        if scipy_ok or method != "minres" or opts["rtol"] <= 1e-14:
+            break
+        opts["rtol"] /= 10
+    scipy_ms = _timed(lambda x_, y_: _scipy_krylov(method, x_, y_, **opts), a, b)
+    if opts["rtol"] != SOLVE_RTOL:
+        label = f"{label} (scipy rtol {opts['rtol']:.0e})"
+
+    peigen_kwargs = {"method": method, "tol": SOLVE_RTOL, "maxiter": maxiter,
+                     "preconditioner": preconditioner, "restart": GMRES_RESTART}
+    try:
+        x = sparse.solve(a, b, **peigen_kwargs)
+        peigen_resid = _relative_residual(a, x, b)
+        peigen_iters = int(sparse.solve_stats(a, b, **peigen_kwargs)["iterations"])
+        peigen_ok = peigen_resid <= SOLVE_RTOL
+        peigen_ms = _timed(lambda x_, y_: sparse.solve(x_, y_, **peigen_kwargs), a, b)
+    except RuntimeError:
+        peigen_resid, peigen_iters, peigen_ok, peigen_ms = float("nan"), maxiter, False, float("nan")
+    return cg_row(f"sparse_solve[{method},{preconditioner}]", label, scipy_ms, peigen_ms,
+                  scipy_iters=count[0], peigen_iters=peigen_iters,
+                  scipy_resid=scipy_resid, peigen_resid=peigen_resid,
+                  scipy_ok=scipy_ok, peigen_ok=peigen_ok)
+
+
 def run():
     rng = np.random.default_rng(321)
 
@@ -440,6 +507,36 @@ def run():
         "Sparse solve [BiCGSTAB] (setup + solve; advection–diffusion)",
         bicgstab_rows,
         ref_label="scipy",
+    )
+
+    krylov_notes = (
+        "Speedup only when both sides reach the true relative residual rtol "
+        f"({SOLVE_RTOL:g}); iterations are inner iterations for GMRES."
+    )
+    minres_rows = []
+    for nx, ny in BENCH_GRIDS:
+        a = shifted_laplacian_2d(nx, ny)
+        b = rng.standard_normal(nx * ny)
+        minres_rows.append(_krylov_row("minres", "none", _grid_label(nx, ny), a, b,
+                                       _maxiter(nx * ny, method="cg")))
+    print_cg_section(
+        f"Sparse solve [MINRES] (2D Laplacian - {MINRES_SHIFT:g} I, symmetric indefinite; single RHS)",
+        minres_rows,
+        notes=krylov_notes,
+    )
+
+    gmres_rows = []
+    for nx, ny in BENCH_GRIDS:
+        a = advection_diffusion_2d(nx, ny)
+        b = rng.standard_normal(nx * ny)
+        for preconditioner in ("none", "ilu"):
+            gmres_rows.append(_krylov_row("gmres", preconditioner, _grid_label(nx, ny), a, b,
+                                          _maxiter(nx * ny, method="gmres")))
+    print_cg_section(
+        f"Sparse solve [GMRES({GMRES_RESTART})] (setup + solve; advection–diffusion; single RHS)",
+        gmres_rows,
+        notes=krylov_notes + f" ilu: pEigen IncompleteLUT / SciPy spilu, fill {GMRES_ILU_FILL_FACTOR}, "
+        f"drop_tol {GMRES_ILU_DROP_TOL:g}.",
     )
 
     factorize_rows: list[list[str]] = []

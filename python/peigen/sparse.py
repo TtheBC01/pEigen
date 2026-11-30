@@ -69,27 +69,40 @@ def solve(
     preconditioner: str = "none",
     ilu_fill_factor: int = 10,
     ilu_drop_tol: float = 1e-4,
+    restart: int = 30,
 ):
     """Solve sparse linear system a x = b.
 
-    ``method`` is one of ``"auto"``/``"lu"`` (SparseLU), ``"cholesky"`` (SimplicialLDLT; ``a`` must
-    be symmetric, only its lower triangle is read), ``"cg"`` or ``"bicgstab"``.
+    ``method`` is a direct solver, ``"auto"``/``"lu"`` (SparseLU) or ``"cholesky"`` (SimplicialLDLT;
+    ``a`` must be symmetric, only its lower triangle is read), or an iterative one:
+
+    * ``"cg"``: conjugate gradient, for symmetric positive definite ``a``.
+    * ``"minres"``: MINRES, for symmetric ``a`` that may be indefinite (both triangles stored).
+    * ``"gmres"``: restarted GMRES, for any nonsingular ``a``; ``restart`` sets the Krylov basis
+      size between restarts (more converges in fewer iterations but stores more vectors).
+    * ``"bicgstab"``: BiCGSTAB, for any nonsingular ``a`` (Eigen's default Jacobi scaling built in).
 
     For the iterative methods, ``tol`` is the target relative residual ``||b - a x|| / ||b||``.
     After the solver stops, the true residual is recomputed; if it misses ``tol`` (by more than a
     factor of 10) the solver restarts from its current iterate, and ``RuntimeError`` is raised if
-    that doesn't recover. ``RuntimeError`` is also raised when ``maxiter`` is reached.
+    that doesn't recover. ``RuntimeError`` is also raised when ``maxiter`` is reached (default
+    ``2 n``; for GMRES it counts inner iterations, not restart cycles).
 
-    ``preconditioner`` (``method="cg"`` only) is ``"none"``, ``"jacobi"`` (diagonal) or
-    ``"ichol"`` (incomplete Cholesky). ``"ilu"`` (IncompleteLUT, tuned by ``ilu_fill_factor`` and
-    ``ilu_drop_tol``) is deprecated for CG because it is not symmetric.
+    ``preconditioner`` is ``"none"`` or, depending on ``method``:
+
+    * cg: ``"jacobi"`` (diagonal) or ``"ichol"`` (incomplete Cholesky). ``"ilu"`` is deprecated
+      for CG because IncompleteLUT is not symmetric.
+    * minres: ``"jacobi"``, scaled by ``1 / |a_ii|`` so it stays positive definite (MINRES needs
+      that) when the diagonal has negative entries.
+    * gmres: ``"jacobi"`` or ``"ilu"`` (IncompleteLUT, tuned by ``ilu_fill_factor`` and
+      ``ilu_drop_tol``).
     """
     sp = _require_scipy()
     if not sp.issparse(a):
         a = sp.csc_matrix(a)
     if method == "cholesky":
         if preconditioner != "none":
-            raise ValueError("preconditioner is only supported for method='cg'")
+            raise ValueError("preconditioner applies only to the iterative methods (cg, minres, gmres)")
         return SparseCholesky(a).solve(b)
     _warn_cg_ilu(method, preconditioner)
     rhs, squeezed = _as_2d_rhs(b)
@@ -102,6 +115,7 @@ def solve(
         preconditioner,
         ilu_fill_factor,
         ilu_drop_tol,
+        int(restart),
     )
     return x[:, 0] if squeezed else x
 
@@ -116,12 +130,15 @@ def solve_stats(
     preconditioner: str = "none",
     ilu_fill_factor: int = 10,
     ilu_drop_tol: float = 1e-4,
+    restart: int = 30,
 ):
-    """Run a CG solve and return ``{"iterations", "error", "residual"}``.
+    """Run an iterative solve and return ``{"iterations", "error", "residual"}``.
 
-    ``iterations`` counts all CG iterations (including any restart), ``error`` is CG's own residual
-    estimate and ``residual`` is the true relative residual ``||b - a x|| / ||b||``. Takes the same
-    arguments as :func:`solve` and raises ``RuntimeError`` in the same cases.
+    ``method`` is ``"cg"``, ``"minres"``, ``"gmres"`` or ``"bicgstab"``. ``iterations`` counts all
+    iterations (including any restart), ``error`` is the solver's own residual estimate (for GMRES
+    with a preconditioner, of the preconditioned residual) and ``residual`` is the true relative
+    residual ``||b - a x|| / ||b||``. Takes the same arguments as :func:`solve` and raises
+    ``RuntimeError`` in the same cases.
     """
     sp = _require_scipy()
     if not sp.issparse(a):
@@ -139,6 +156,7 @@ def solve_stats(
         preconditioner,
         ilu_fill_factor,
         ilu_drop_tol,
+        int(restart),
     )
 
 

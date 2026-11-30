@@ -359,6 +359,32 @@ print(f&quot;relative residual: {np.linalg.norm(K @ x - b) / np.linalg.norm(b):.
 <div class="output">Output:<pre>  none:  681 iterations
 jacobi:  302 iterations
 relative residual: 9.5e-11</pre></div>
+<h3 id="krylov">Indefinite and nonsymmetric systems: MINRES and GMRES</h3>
+<p>CG needs a symmetric positive definite matrix. For a symmetric matrix with eigenvalues of both signs, such as a shifted (Helmholtz-type) operator or a saddle-point system, use MINRES. For a nonsymmetric one, use GMRES, where an incomplete LU preconditioner usually cuts the iteration count by an order of magnitude or more.</p>
+<div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np
+import scipy.sparse as sp
+from peigen import sparse
+
+m = 100
+t = sp.diags([-1.0, 2.0, -1.0], [-1, 0, 1], shape=(m, m))
+lap = (sp.kron(sp.eye(m), t) + sp.kron(t, sp.eye(m))).tocsc()
+b = np.ones(m * m)
+
+# Symmetric indefinite (Helmholtz-type): the shift puts eigenvalues on both sides of 0
+H = (lap - 0.05 * sp.eye(m * m)).tocsc()
+x = sparse.solve(H, b, method=&quot;minres&quot;, tol=1e-10)
+print(f&quot;MINRES relative residual: {np.linalg.norm(H @ x - b) / np.linalg.norm(b):.1e}&quot;)
+
+# Nonsymmetric (convection-diffusion): GMRES, plain and with incomplete LU
+h = 1.0 / (m + 1)
+c = sp.diags([-1.0 - 25 * h, 2.0, -1.0 + 25 * h], [-1, 0, 1], shape=(m, m))
+A = (sp.kron(sp.eye(m), c) + sp.kron(c, sp.eye(m))).tocsc()
+for pre in [&quot;none&quot;, &quot;ilu&quot;]:
+    stats = sparse.solve_stats(A, b, method=&quot;gmres&quot;, preconditioner=pre, tol=1e-10)
+    print(f&quot;GMRES, {pre:&gt;4}: {stats[&#x27;iterations&#x27;]:3d} iterations, residual {stats[&#x27;residual&#x27;]:.1e}&quot;)</code></pre></div>
+<div class="output">Output:<pre>MINRES relative residual: 9.6e-11
+GMRES, none: 449 iterations, residual 8.1e-11
+GMRES,  ilu:  15 iterations, residual 1.1e-11</pre></div>
 </section>
 <section>
 <h2>Interoperability</h2>
@@ -376,8 +402,9 @@ C = sparse.spspmm(A, A.T)          # sparse @ sparse -&gt; scipy.sparse CSC
 print(np.allclose(Y, A @ B), C.format, C.shape)</code></pre></div>
 <div class="output">Output:<pre>True csc (1000, 1000)</pre></div>
 </section>
-<section id="check"><h2>Check your build</h2><p>Confirm which BLAS/LAPACK backend your installed wheel uses:</p><div class="code-block"><span class="lang">python</span><pre><code class="language-python">import peigen
+<section id="check"><h2>Check your build</h2><p>Confirm the installed version and which BLAS/LAPACK backend your wheel uses:</p><div class="code-block"><span class="lang">python</span><pre><code class="language-python">import peigen
 
+print(peigen.__version__)
 peigen.show_build_config()
 print(peigen.build_config()[&quot;lapack_backend&quot;])</code></pre></div></section>
   </article>

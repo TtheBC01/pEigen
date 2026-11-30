@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Algorithms: pEigen</title>
-<meta name="description" content="Every pEigen routine with its Eigen class or LAPACK backend: dense solve, QR, SVD, eigh; sparse Cholesky, LDLT, multifrontal LDLT, SparseLU, CG and BiCGSTAB.">
+<meta name="description" content="Every pEigen routine with its Eigen class or LAPACK backend: dense solve, QR, SVD, eigh; sparse Cholesky, LDLT, multifrontal LDLT, SparseLU, CG, MINRES, GMRES and BiCGSTAB.">
 <link rel="canonical" href="https://peigentux.com/algorithms.html">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0e1726">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="pEigen">
 <meta property="og:title" content="Algorithms: pEigen">
-<meta property="og:description" content="Every pEigen routine with its Eigen class or LAPACK backend: dense solve, QR, SVD, eigh; sparse Cholesky, LDLT, multifrontal LDLT, SparseLU, CG and BiCGSTAB.">
+<meta property="og:description" content="Every pEigen routine with its Eigen class or LAPACK backend: dense solve, QR, SVD, eigh; sparse Cholesky, LDLT, multifrontal LDLT, SparseLU, CG, MINRES, GMRES and BiCGSTAB.">
 <meta property="og:url" content="https://peigentux.com/algorithms.html">
 <meta name="twitter:card" content="summary">
 <link rel="alternate" type="text/plain" title="llms.txt" href="llms.txt">
@@ -76,7 +76,8 @@
             <tr><td>Sparse symmetric, a few eigenvalues</td><td><code>sparse.eigsh(A, k, sigma=σ)</code></td><td>Thick-restart Lanczos; with <code>sigma</code>, shift-invert on a multifrontal LDLᵀ of <code>A − σM</code>. Also <code>A x = λ M x</code>.</td></tr>
             <tr><td>Sparse, nonsymmetric</td><td><code>sparse.factorize(A)</code></td><td>Eigen <code>SparseLU</code> (supernodal LU with partial pivoting).</td></tr>
             <tr><td>Sparse SPD, too large to factor</td><td><code>sparse.solve(A, b, method="cg")</code></td><td>Conjugate gradient, optionally with an incomplete Cholesky (<code>preconditioner="ichol"</code>) or Jacobi preconditioner.</td></tr>
-            <tr><td>Sparse nonsymmetric, too large to factor</td><td><code>sparse.solve(A, b, method="bicgstab")</code></td><td>BiCGSTAB with Eigen's default diagonal preconditioner.</td></tr>
+            <tr><td>Sparse symmetric indefinite, too large to factor</td><td><code>sparse.solve(A, b, method="minres")</code></td><td>MINRES, optionally with a Jacobi preconditioner scaled by <code>1/|diag(A)|</code>.</td></tr>
+            <tr><td>Sparse nonsymmetric, too large to factor</td><td><code>sparse.solve(A, b, method="gmres")</code></td><td>Restarted GMRES, optionally ILU-preconditioned; or <code>method="bicgstab"</code> (constant memory, Eigen's default diagonal preconditioner).</td></tr>
           </tbody>
         </table>
       </div>
@@ -196,12 +197,15 @@
           <thead><tr><th><code>method=</code></th><th>Matrix</th><th>Eigen class</th><th>Preconditioners</th></tr></thead>
           <tbody>
             <tr><td><code>"cg"</code></td><td>Symmetric positive definite</td><td><code>ConjugateGradient</code></td><td><code>"none"</code>, <code>"jacobi"</code> (diagonal), <code>"ichol"</code> (<code>IncompleteCholesky</code>, zero fill); <code>"ilu"</code> (<code>IncompleteLUT</code>) is deprecated</td></tr>
+            <tr><td><code>"minres"</code></td><td>Symmetric, possibly indefinite</td><td><code>MINRES</code></td><td><code>"none"</code>, <code>"jacobi"</code> (scaled by <code>1/|a<sub>ii</sub>|</code>, so it stays positive definite as MINRES requires)</td></tr>
+            <tr><td><code>"gmres"</code></td><td>General square</td><td><code>GMRES</code> (Householder Arnoldi, restarted every <code>restart=30</code> iterations)</td><td><code>"none"</code>, <code>"jacobi"</code>, <code>"ilu"</code> (<code>IncompleteLUT</code>)</td></tr>
             <tr><td><code>"bicgstab"</code></td><td>General square</td><td><code>BiCGSTAB</code></td><td>Diagonal (Eigen's default)</td></tr>
           </tbody>
         </table>
       </div>
-      <p><code>tol</code> is the relative residual <code>‖Ax − b‖ / ‖b‖</code> (default <code>1e-8</code>), and <code>maxiter</code> defaults to <code>2n</code>. The solvers raise <code>RuntimeError</code> if they don't converge. <code>sparse.solve_stats(A, b, method="cg", ...)</code> returns the iteration count, Eigen's residual estimate and the true residual, for comparing preconditioners.</p>
-      <p>Convergence is checked against the true residual. Eigen stops on a recursively updated residual, which can drift away from <code>b − Ax</code> (BiCGSTAB on convection-dominated problems is the usual victim). pEigen recomputes the true residual after every solve; if it is more than 10× above <code>tol</code>, the solver restarts from where it stopped (up to 5 times, within <code>maxiter</code>) and raises <code>RuntimeError</code> if that doesn't recover. A <code>tol</code> below what double precision can reach for your problem raises rather than returning a less accurate answer.</p>
+      <p><code>tol</code> is the relative residual <code>‖Ax − b‖ / ‖b‖</code> (default <code>1e-8</code>), and <code>maxiter</code> defaults to <code>2n</code> (inner iterations, for GMRES). The solvers raise <code>RuntimeError</code> if they don't converge. <code>sparse.solve_stats(A, b, method=..., ...)</code> returns the iteration count, Eigen's residual estimate and the true residual, for comparing methods and preconditioners.</p>
+      <p>Pick the method by the matrix: CG for symmetric positive definite, MINRES for symmetric indefinite (CG has no guarantee there), GMRES or BiCGSTAB for nonsymmetric. GMRES minimizes the residual at every step, so it converges smoothly, at the cost of storing <code>restart</code> basis vectors; BiCGSTAB uses constant memory but its residual can stagnate or jump. ILU-preconditioned GMRES typically needs a small fraction of the iterations (6 instead of 218 on a 40×40 convection–diffusion grid), but <code>IncompleteLUT</code> does not pivot and can break down on indefinite matrices.</p>
+      <p>Convergence is checked against the true residual. Eigen stops on a recursively updated residual, which can drift away from <code>b − Ax</code> (BiCGSTAB on convection-dominated problems is the usual victim). pEigen recomputes the true residual after every solve; if it is more than 10× above <code>tol</code>, the solver restarts from where it stopped (up to 5 times, within <code>maxiter</code>) and raises <code>RuntimeError</code> if that doesn't recover. A <code>tol</code> below what double precision can reach for your problem raises rather than returning a less accurate answer. The check matters for MINRES and GMRES too: GMRES is left-preconditioned, so it stops on the preconditioned residual, and SciPy's <code>minres</code>, which stops on a residual relative to <code>‖A‖‖x‖</code>, returned true residuals of 1e-5 to 1e-3 at <code>rtol=1e-8</code> on a shifted 2D Laplacian.</p>
       <div class="callout">
         <p><strong>Preconditioning CG:</strong> use <code>"ichol"</code>, a symmetric zero-fill incomplete Cholesky computed in the matrix's own ordering. On a 100×100 5-point Laplacian it cuts CG from 186 to 77 iterations. <code>"ilu"</code> (<code>IncompleteLUT</code>) is not symmetric, which CG assumes, and at the default <code>ilu_fill_factor=10</code> it fails to converge even on that Laplacian; with CG it now emits a <code>DeprecationWarning</code> and will be removed in 3.0. If you solve the same SPD matrix many times, <code>sparse.cholesky</code> is usually faster than any CG.</p>
       </div>

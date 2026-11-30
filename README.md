@@ -10,6 +10,7 @@ pEigen is a lightweight Python package that exposes Eigen-powered dense and spar
 - Stateful decomposition helpers in `peigen.decomp`
 - Sparse Cholesky (`peigen.sparse.cholesky`) with no SuiteSparse/CHOLMOD dependency
 - Sparse least squares (`peigen.sparse.lstsq`), with optional ridge damping
+- Iterative sparse solvers for every matrix class: CG (SPD), MINRES (symmetric indefinite), GMRES and BiCGSTAB (nonsymmetric), each checked against the true residual
 - Sparse symmetric eigensolver (`peigen.sparse.eigsh`): thick-restart Lanczos with shift-invert and generalized (`M`) problems, a drop-in for `scipy.sparse.linalg.eigsh`
 - Dense `cholesky`, `lu`, `det`/`slogdet`, `inv`, `lstsq`, `pinv` and `eig` with NumPy/SciPy signatures
 - Prebuilt wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS) and macOS (arm64, x86_64; Accelerate)
@@ -224,8 +225,8 @@ Requires SciPy (`pip install "peigentux[sparse]"`). Sparse matrices are accepted
 
 - `spmm(a, b)`
 - `spspmm(a, b)`
-- `solve(a, b, method="auto", tol=1e-8, maxiter=None, preconditioner="none", ilu_fill_factor=10, ilu_drop_tol=1e-4)`
-- `solve_stats(a, b, method="cg", ...)`
+- `solve(a, b, method="auto", tol=1e-8, maxiter=None, preconditioner="none", ilu_fill_factor=10, ilu_drop_tol=1e-4, restart=30)`
+- `solve_stats(a, b, method="cg", ...)` (any iterative method)
 - `factorize(a, method="auto")` → `SparseFactorized`
 - `cholesky(a, mode="ldlt", ordering="amd", lower=True, shift=0.0)` → `SparseCholesky`
 - `lstsq(a, b, method="augmented", damp=0.0, refine=True)`, `SparseLeastSquares(a, method="augmented", damp=0.0)`
@@ -276,7 +277,13 @@ x = sparse.solve(A, b, method="cg")
 x = sparse.solve(A, b, method="cg", preconditioner="jacobi")
 x = sparse.solve(A, b, method="cg", preconditioner="ichol")
 
-# BiCGSTAB for general square systems
+# MINRES on symmetric indefinite systems (shifted operators, saddle points)
+x = sparse.solve(A, b, method="minres")
+x = sparse.solve(A, b, method="minres", preconditioner="jacobi")
+
+# GMRES or BiCGSTAB for general square systems
+x = sparse.solve(A, b, method="gmres", preconditioner="ilu")
+x = sparse.solve(A, b, method="gmres", restart=50)
 x = sparse.solve(A, b, method="bicgstab", tol=1e-8, maxiter=5000)
 ```
 
@@ -285,21 +292,24 @@ x = sparse.solve(A, b, method="bicgstab", tol=1e-8, maxiter=5000)
 | `method="auto"` | Direct solve via Eigen `SparseLU` (same as `method="lu"`). |
 | `method="lu"` | Factorize with `SparseLU` and solve each RHS column. |
 | `method="cholesky"` | Symmetric `A` only (lower triangle read): one-shot `SimplicialLDLT`, equivalent to `cholesky(A).solve(b)`. Usually much faster than LU for SPD systems. |
-| `method="cg"` | Conjugate gradient for self-adjoint (symmetric) `A`. |
+| `method="cg"` | Conjugate gradient for symmetric positive definite `A`. |
+| `method="minres"` | MINRES for symmetric `A` that may be indefinite (both triangles stored). |
+| `method="gmres"` | Restarted GMRES for general square `A`. |
 | `method="bicgstab"` | BiCGSTAB for general square `A`. |
 | `tol=1e-8` | Relative residual tolerance for iterative methods (`norm(Ax-b)/norm(b)`). |
-| `maxiter=None` | Iteration cap for CG/BiCGSTAB. Default: `2 * n` where `n = A.shape[0]`. |
-| `preconditioner="none"` | CG only. Identity preconditioner (unpreconditioned CG). |
-| `preconditioner="jacobi"` | CG only. Diagonal (Jacobi) preconditioner. |
+| `maxiter=None` | Iteration cap for the iterative methods. Default: `2 * n` where `n = A.shape[0]`. For GMRES it counts inner iterations, not restart cycles. |
+| `restart=30` | GMRES only. Krylov basis size between restarts: larger converges in fewer iterations but stores `restart` vectors of length `n`. |
+| `preconditioner="none"` | Identity preconditioner (unpreconditioned). |
+| `preconditioner="jacobi"` | CG, MINRES, GMRES. Diagonal (Jacobi) preconditioner; for MINRES it is `1 / abs(diag(A))`, which stays positive definite (as MINRES requires) when the diagonal has negative entries. |
 | `preconditioner="ichol"` | CG only. Zero-fill incomplete Cholesky via Eigen `IncompleteCholesky`, in the matrix's own ordering (symmetric, so it suits CG). |
-| `preconditioner="ilu"` | CG only. **Deprecated** (`DeprecationWarning`; removal planned for 3.0). Incomplete LU via Eigen `IncompleteLUT`, which is not symmetric, so CG can fail to converge with it. Use `"ichol"`. |
-| `ilu_fill_factor=10` | CG + ILU only. Fill-ratio upper bound passed to `IncompleteLUT`. |
-| `ilu_drop_tol=1e-4` | CG + ILU only. Drop tolerance for `IncompleteLUT`. |
+| `preconditioner="ilu"` | GMRES: incomplete LU via Eigen `IncompleteLUT`. CG: **deprecated** (`DeprecationWarning`; removal planned for 3.0), because `IncompleteLUT` is not symmetric and CG can fail to converge with it; use `"ichol"`. |
+| `ilu_fill_factor=10` | With `preconditioner="ilu"`. Fill-ratio upper bound passed to `IncompleteLUT`. |
+| `ilu_drop_tol=1e-4` | With `preconditioner="ilu"`. Drop tolerance for `IncompleteLUT`. |
 
 **Requirements and behavior:**
 
 - `A` must be square sparse; `b` must have length `n` (1D) or shape `(n, k)` (2D).
-- `preconditioner` is only valid with `method="cg"`; other methods raise `ValueError` if a nontrivial preconditioner is requested.
+- A preconditioner a method doesn't support (see the table above; BiCGSTAB and the direct methods take none) raises `ValueError`.
 - Iterative solvers raise `RuntimeError` if they do not converge within `maxiter` at the requested tolerance.
 - Convergence is judged by the true residual. Eigen's solvers stop on a recursively updated residual, which can drift from the true `norm(b - Ax)/norm(b)` (badly so for BiCGSTAB on convection-dominated problems). After each solve pEigen recomputes the true residual; if it is more than 10x above `tol`, the solver restarts from its current iterate (up to 5 times, within the same `maxiter` budget) and raises `RuntimeError` if the residual still misses. A `tol` below what double precision can reach for the problem therefore raises instead of returning a less accurate answer.
 - LU raises `RuntimeError` if factorization or solve fails.
@@ -310,14 +320,22 @@ x = sparse.solve(A, b, method="bicgstab", tol=1e-8, maxiter=5000)
 |--------|------------------|---------|
 | `"lu"` / `"auto"` | General square | Eigen `SparseLU` |
 | `"cholesky"` | Symmetric positive definite | Eigen `SimplicialLDLT` |
-| `"cg"` | Symmetric (SPD in practice) | Eigen `ConjugateGradient` |
+| `"cg"` | Symmetric positive definite | Eigen `ConjugateGradient` |
+| `"minres"` | Symmetric, possibly indefinite | Eigen `MINRES` |
+| `"gmres"` | General square, nonsymmetric | Eigen `GMRES` (Householder Arnoldi, restarted) |
 | `"bicgstab"` | General square, nonsymmetric | Eigen `BiCGSTAB` |
 
-CG preconditioners apply only to `"cg"`. For Poisson-like operators `"ichol"` typically halves the iteration count (on a 100x100 5-point Laplacian: 186 iterations unpreconditioned, 77 with `"ichol"`); `"jacobi"` helps when the diagonal varies a lot. For a repeated or hard SPD solve, a direct `cholesky(A)` is often faster still.
+Pick the Krylov method by the matrix: CG for symmetric positive definite, MINRES for symmetric indefinite (CG has no convergence guarantee there and can break down), GMRES or BiCGSTAB for nonsymmetric. GMRES minimizes the residual at every step, so its convergence is smooth and it is the more robust of the two, at the cost of storing `restart` basis vectors; BiCGSTAB uses constant memory and often fewer matrix products, but its residual can stagnate or jump. GMRES with `preconditioner="ilu"` usually needs a small fraction of the iterations (6 instead of 218 on a 40×40 convection–diffusion grid). `IncompleteLUT` does not pivot, though, and can break down on indefinite or badly scaled matrices; the true-residual check then raises instead of returning a wrong answer.
 
-#### CG diagnostics (`solve_stats`)
+GMRES is left-preconditioned (it stops on the residual of `M⁻¹Ax = M⁻¹b`), and SciPy's `minres` stops on a residual relative to `‖A‖‖x‖` rather than `‖b‖`: at `rtol=1e-8` it returned true relative residuals of 1e-5 to 1e-3 on a shifted 2D Laplacian. pEigen's `tol` always means the true `norm(b - Ax)/norm(b)`, checked after every solve.
 
-Return iteration count and residuals from a CG solve without changing the `solve` API. Useful for checking convergence or comparing preconditioners.
+**Performance** (Apple M1 Pro, single right-hand side, n = 1,024–16,384, `python benchmarks/bench_sparse.py`): MINRES is 1.2–3.6× faster than SciPy's `minres` on a shifted 2D Laplacian, with SciPy's `rtol` tightened until it reaches the same true residual. GMRES(30) on advection–diffusion is on par with SciPy's `gmres` (n = 16,384) to 5.7× faster unpreconditioned, and 1.7–2.2× faster with ILU (SciPy using `spilu` with the same fill and drop settings). Unpreconditioned, both libraries take the same number of iterations, so the gain is per-iteration overhead and is largest on small problems.
+
+CG preconditioners: for Poisson-like operators `"ichol"` typically halves the iteration count (on a 100x100 5-point Laplacian: 186 iterations unpreconditioned, 77 with `"ichol"`); `"jacobi"` helps when the diagonal varies a lot. For a repeated or hard SPD solve, a direct `cholesky(A)` is often faster still.
+
+#### Iterative solver diagnostics (`solve_stats`)
+
+Return iteration count and residuals from an iterative solve (`method="cg"`, `"minres"`, `"gmres"` or `"bicgstab"`) without changing the `solve` API. Useful for checking convergence or comparing methods and preconditioners.
 
 ```python
 stats = sparse.solve_stats(A, b, method="cg", preconditioner="ichol")
@@ -326,16 +344,16 @@ print(stats["iterations"], stats["error"], stats["residual"])
 
 | Key | Description |
 |-----|-------------|
-| `"iterations"` | CG iterations performed, including any restart. |
-| `"error"` | Eigen's own (recursively updated) relative residual estimate. |
+| `"iterations"` | Iterations performed, including any restart (inner iterations for GMRES). |
+| `"error"` | Eigen's own relative residual estimate (for preconditioned GMRES, of the preconditioned residual). |
 | `"residual"` | True relative residual `norm(b - Ax) / norm(b)` of the returned solution. |
 
 **Requirements and behavior:**
 
-- Only supported for `method="cg"`.
+- Only the iterative methods; `"auto"`, `"lu"` and `"cholesky"` raise `ValueError`.
 - Requires a single RHS column (1D `b` or `(n, 1)` array).
-- Accepts the same `tol`, `maxiter`, `preconditioner`, `ilu_fill_factor`, and `ilu_drop_tol` arguments as `solve`.
-- Raises `RuntimeError` if CG does not converge (same as `solve`, including the true-residual check).
+- Accepts the same `tol`, `maxiter`, `preconditioner`, `ilu_fill_factor`, `ilu_drop_tol` and `restart` arguments as `solve`.
+- Raises `RuntimeError` if the solver does not converge (same as `solve`, including the true-residual check).
 
 #### Sparse LU factorization (`factorize`)
 
@@ -499,11 +517,14 @@ Eigenvalues agree with SciPy's to 4e-13 or better. On the 3D mesh, ARPACK + CHOL
 
 ## Runtime build report
 
+The installed version is `peigen.__version__` (a PEP 440 string such as `"2.3.0"`, the same as `importlib.metadata.version("peigentux")`).
+
 Check which performance backends were compiled into your installed wheel/extension:
 
 ```python
 import peigen
 
+print(peigen.__version__)
 peigen.show_build_config()
 ```
 

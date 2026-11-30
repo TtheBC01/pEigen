@@ -20,9 +20,16 @@ find_package(pybind11 CONFIG REQUIRED)
 python_add_library(_core_module MODULE WITH_SOABI src/bindings/module.cpp)
 target_link_libraries(_core_module PRIVATE pybind11::headers)
 target_include_directories(_core_module PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/eigen)
+# PROJECT_VERSION is numeric only (2.3.0rc1 becomes 2.3.0); the full PEP 440 version is what
+# peigen.__version__ must report.
+if(DEFINED SKBUILD_PROJECT_VERSION_FULL)
+  set(PEIGEN_VERSION_STRING "${SKBUILD_PROJECT_VERSION_FULL}")
+else()
+  set(PEIGEN_VERSION_STRING "${PROJECT_VERSION}")
+endif()
 target_compile_definitions(_core_module PRIVATE
   EIGEN_MPL2_ONLY
-  "PEIGEN_PROJECT_VERSION=\"${PROJECT_VERSION}\""
+  "PEIGEN_PROJECT_VERSION=\"${PEIGEN_VERSION_STRING}\""
   "PEIGEN_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\""
 )
 

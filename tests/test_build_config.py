@@ -26,6 +26,12 @@ def test_build_config_has_expected_keys():
     assert cfg["eigen_version"].count(".") >= 1
 
 
+def test_version_matches_installed_metadata():
+    from importlib.metadata import version
+
+    assert peigen.__version__ == version("peigentux") == peigen.build_config()["version"]
+
+
 def test_show_build_config_prints(capsys):
     peigen.show_build_config()
     captured = capsys.readouterr().out

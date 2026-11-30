@@ -2877,7 +2877,7 @@ static py::object core_spspmm(py::object a, py::object b) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Iterative solvers (CG, BiCGSTAB)
+// Iterative solvers (CG, MINRES, GMRES, BiCGSTAB)
 //
 // Eigen's iterative solvers stop when a recursively updated residual drops below the tolerance.
 // That recursion can drift away from the true residual b - A x, badly so for BiCGSTAB on
@@ -2924,6 +2924,7 @@ static IterativeStats iterative_solve_checked(Solver &solver,
                                               const std::string &name,
                                               const std::string &hint) {
   IterativeStats st;
+  solver.setTolerance(tol);
   solver.setMaxIterations(maxiter);
   x = solver.solve(b);
   st.iterations = static_cast<int>(solver.iterations());
@@ -2940,17 +2941,26 @@ static IterativeStats iterative_solve_checked(Solver &solver,
   st.residual = true_relative_residual(mat, b, x);
   const double limit = residual_limit(tol);
   int restarts = 0;
+  double inner_tol = tol;
   while (st.residual > limit && restarts < kMaxResidualRestarts && st.iterations < maxiter) {
     ++restarts;
+    // Tighten the solver's own stopping test by the factor the true residual missed by. A
+    // restart alone resets a drifted recursion (CG, BiCGSTAB), but a solver that stops on a
+    // different residual, such as left-preconditioned GMRES (||M^-1 r||), would find its test
+    // already met and return at once.
+    inner_tol = std::max(inner_tol * 0.5 * tol / st.residual, std::numeric_limits<double>::epsilon());
+    solver.setTolerance(inner_tol);
     solver.setMaxIterations(maxiter - st.iterations);
     const Eigen::VectorXd guess = x;
     x = solver.solveWithGuess(b, guess);
     st.iterations += static_cast<int>(solver.iterations());
     st.error = solver.error();
-    if (solver.info() != Eigen::Success) {
+    st.residual = true_relative_residual(mat, b, x);
+    // The tightened tolerance is ours, not the caller's: a true residual within `limit` is
+    // success even if the solver could not reach inner_tol.
+    if (solver.info() != Eigen::Success && st.residual > limit) {
       throw_not_converged();
     }
-    st.residual = true_relative_residual(mat, b, x);
   }
 
   if (st.residual > limit) {
@@ -2993,6 +3003,15 @@ static IterativeStats run_iterative(Solver &solver,
   return st;
 }
 
+static void check_ilu_parameters(int ilu_fill_factor, double ilu_drop_tol) {
+  if (ilu_fill_factor <= 0) {
+    throw py::value_error("ilu_fill_factor must be positive when preconditioner='ilu'");
+  }
+  if (ilu_drop_tol < 0.0) {
+    throw py::value_error("ilu_drop_tol must be non-negative when preconditioner='ilu'");
+  }
+}
+
 static IterativeStats run_conjugate_gradient(const Sparse &mat,
                                              const Eigen::Ref<const RowMatrix> &rhs,
                                              Eigen::Map<RowMatrix> *out,
@@ -3023,12 +3042,7 @@ static IterativeStats run_conjugate_gradient(const Sparse &mat,
     return run_iterative(cg, mat, rhs, out, tol, maxiter, name);
   }
   if (preconditioner == "ilu") {
-    if (ilu_fill_factor <= 0) {
-      throw py::value_error("ilu_fill_factor must be positive when preconditioner='ilu'");
-    }
-    if (ilu_drop_tol < 0.0) {
-      throw py::value_error("ilu_drop_tol must be non-negative when preconditioner='ilu'");
-    }
+    check_ilu_parameters(ilu_fill_factor, ilu_drop_tol);
     // Deprecated for CG: IncompleteLUT is not symmetric, which breaks CG's assumptions.
     Eigen::ConjugateGradient<Sparse, UpLo, Eigen::IncompleteLUT<double> > cg;
     cg.preconditioner().setFillfactor(ilu_fill_factor);
@@ -3040,6 +3054,118 @@ static IterativeStats run_conjugate_gradient(const Sparse &mat,
   throw py::value_error("preconditioner must be one of: none, jacobi, ichol, ilu");
 }
 
+// Jacobi preconditioner with 1 / |a_jj|. MINRES needs a symmetric positive definite
+// preconditioner, which plain Jacobi (1 / a_jj) is not when the diagonal has negative entries:
+// exactly the symmetric indefinite matrices MINRES is for.
+class AbsDiagonalPreconditioner : public Eigen::DiagonalPreconditioner<double> {
+ public:
+  template <typename MatType>
+  AbsDiagonalPreconditioner &analyzePattern(const MatType &) {
+    return *this;
+  }
+  template <typename MatType>
+  AbsDiagonalPreconditioner &factorize(const MatType &mat) {
+    Eigen::DiagonalPreconditioner<double>::factorize(mat);
+    m_invdiag = m_invdiag.cwiseAbs();
+    return *this;
+  }
+  template <typename MatType>
+  AbsDiagonalPreconditioner &compute(const MatType &mat) {
+    return factorize(mat);
+  }
+};
+
+static IterativeStats run_minres(const Sparse &mat,
+                                 const Eigen::Ref<const RowMatrix> &rhs,
+                                 Eigen::Map<RowMatrix> *out,
+                                 const std::string &preconditioner,
+                                 double tol,
+                                 int maxiter) {
+  constexpr int UpLo = Eigen::Lower | Eigen::Upper;
+  const std::string name = "MINRES";
+  if (preconditioner == "none") {
+    Eigen::MINRES<Sparse, UpLo, Eigen::IdentityPreconditioner> solver;
+    return run_iterative(solver, mat, rhs, out, tol, maxiter, name);
+  }
+  if (preconditioner == "jacobi") {
+    Eigen::MINRES<Sparse, UpLo, AbsDiagonalPreconditioner> solver;
+    return run_iterative(solver, mat, rhs, out, tol, maxiter, name);
+  }
+  throw py::value_error("preconditioner for method='minres' must be one of: none, jacobi "
+                        "(MINRES needs a symmetric positive definite preconditioner)");
+}
+
+static IterativeStats run_gmres(const Sparse &mat,
+                                const Eigen::Ref<const RowMatrix> &rhs,
+                                Eigen::Map<RowMatrix> *out,
+                                const std::string &preconditioner,
+                                double tol,
+                                int maxiter,
+                                int restart,
+                                int ilu_fill_factor,
+                                double ilu_drop_tol) {
+  if (restart <= 0) {
+    throw py::value_error("restart must be positive");
+  }
+  const std::string name = "GMRES";
+  if (preconditioner == "none") {
+    Eigen::GMRES<Sparse, Eigen::IdentityPreconditioner> solver;
+    solver.set_restart(restart);
+    return run_iterative(solver, mat, rhs, out, tol, maxiter, name);
+  }
+  if (preconditioner == "jacobi") {
+    Eigen::GMRES<Sparse, Eigen::DiagonalPreconditioner<double> > solver;
+    solver.set_restart(restart);
+    return run_iterative(solver, mat, rhs, out, tol, maxiter, name);
+  }
+  if (preconditioner == "ilu") {
+    check_ilu_parameters(ilu_fill_factor, ilu_drop_tol);
+    Eigen::GMRES<Sparse, Eigen::IncompleteLUT<double> > solver;
+    solver.set_restart(restart);
+    solver.preconditioner().setFillfactor(ilu_fill_factor);
+    solver.preconditioner().setDroptol(ilu_drop_tol);
+    // GMRES is left-preconditioned: it stops on the residual of M^-1 A x = M^-1 b, which a poor
+    // M lets drift far from ||b - A x|| (the true-residual check catches that).
+    return run_iterative(solver, mat, rhs, out, tol, maxiter, name,
+                         "; IncompleteLUT does not pivot and can be unstable on indefinite or "
+                         "badly scaled matrices: try preconditioner='jacobi' or 'none' (or "
+                         "method='minres' for a symmetric matrix)");
+  }
+  throw py::value_error("preconditioner for method='gmres' must be one of: none, jacobi, ilu");
+}
+
+// Runs the iterative `method` on every column of `rhs`; returns the last column's stats.
+static IterativeStats run_named_iterative(const std::string &method,
+                                          const Sparse &mat,
+                                          const Eigen::Ref<const RowMatrix> &rhs,
+                                          Eigen::Map<RowMatrix> *out,
+                                          const std::string &preconditioner,
+                                          double tol,
+                                          int maxiter,
+                                          int restart,
+                                          int ilu_fill_factor,
+                                          double ilu_drop_tol) {
+  if (method == "cg") {
+    return run_conjugate_gradient(mat, rhs, out, preconditioner, tol, maxiter, ilu_fill_factor,
+                                  ilu_drop_tol);
+  }
+  if (method == "minres") {
+    return run_minres(mat, rhs, out, preconditioner, tol, maxiter);
+  }
+  if (method == "gmres") {
+    return run_gmres(mat, rhs, out, preconditioner, tol, maxiter, restart, ilu_fill_factor,
+                     ilu_drop_tol);
+  }
+  if (method == "bicgstab") {
+    if (preconditioner != "none") {
+      throw py::value_error("method='bicgstab' does not take a preconditioner");
+    }
+    Eigen::BiCGSTAB<Sparse> solver;
+    return run_iterative(solver, mat, rhs, out, tol, maxiter, "BiCGSTAB");
+  }
+  throw py::value_error("method must be one of: auto, lu, cholesky, cg, minres, gmres, bicgstab");
+}
+
 static py::array_t<double> core_sparse_solve(py::object a,
                                               const py::array_t<double, py::array::forcecast> &b,
                                               const std::string &method,
@@ -3047,7 +3173,8 @@ static py::array_t<double> core_sparse_solve(py::object a,
                                               int maxiter,
                                               const std::string &preconditioner,
                                               int ilu_fill_factor,
-                                              double ilu_drop_tol) {
+                                              double ilu_drop_tol,
+                                              int restart) {
   const auto sparse = map_sparse_csc(a);
   std::unique_ptr<RowMatrix> owned_b;
   const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
@@ -3065,11 +3192,10 @@ static py::array_t<double> core_sparse_solve(py::object a,
   const int effective_maxiter = maxiter > 0 ? maxiter : static_cast<int>(sparse->mat.rows() * 2);
   const double effective_tol = tol > 0.0 ? tol : 1e-8;
 
-  if (method != "cg" && preconditioner != "none") {
-    throw py::value_error("preconditioner is only supported for method='cg'");
-  }
-
   if (method == "auto" || method == "lu") {
+    if (preconditioner != "none") {
+      throw py::value_error("preconditioner applies only to the iterative methods (cg, minres, gmres)");
+    }
     Eigen::SparseLU<Sparse> lu;
     lu.analyzePattern(sparse->mat);
     lu.factorize(sparse->mat);
@@ -3085,19 +3211,9 @@ static py::array_t<double> core_sparse_solve(py::object a,
     return out_arr;
   }
 
-  if (method == "cg") {
-    run_conjugate_gradient(sparse->mat, rhs, &out, preconditioner, effective_tol, effective_maxiter,
-                           ilu_fill_factor, ilu_drop_tol);
-    return out_arr;
-  }
-
-  if (method == "bicgstab") {
-    Eigen::BiCGSTAB<Sparse> solver;
-    run_iterative(solver, sparse->mat, rhs, &out, effective_tol, effective_maxiter, "BiCGSTAB");
-    return out_arr;
-  }
-
-  throw py::value_error("method must be one of: auto, lu, cg, bicgstab");
+  run_named_iterative(method, sparse->mat, rhs, &out, preconditioner, effective_tol, effective_maxiter,
+                      restart, ilu_fill_factor, ilu_drop_tol);
+  return out_arr;
 }
 
 static py::dict core_sparse_solve_stats(py::object a,
@@ -3107,9 +3223,10 @@ static py::dict core_sparse_solve_stats(py::object a,
                                         int maxiter,
                                         const std::string &preconditioner,
                                         int ilu_fill_factor,
-                                        double ilu_drop_tol) {
-  if (method != "cg") {
-    throw py::value_error("solve_stats is only supported for method='cg'");
+                                        double ilu_drop_tol,
+                                        int restart) {
+  if (method == "auto" || method == "lu" || method == "cholesky") {
+    throw py::value_error("solve_stats is only supported for the iterative methods: cg, minres, gmres, bicgstab");
   }
 
   const auto sparse = map_sparse_csc(a);
@@ -3129,9 +3246,9 @@ static py::dict core_sparse_solve_stats(py::object a,
   const int effective_maxiter = maxiter > 0 ? maxiter : static_cast<int>(sparse->mat.rows() * 2);
   const double effective_tol = tol > 0.0 ? tol : 1e-8;
 
-  const IterativeStats stats = run_conjugate_gradient(sparse->mat, rhs, nullptr, preconditioner,
-                                                      effective_tol, effective_maxiter,
-                                                      ilu_fill_factor, ilu_drop_tol);
+  const IterativeStats stats = run_named_iterative(method, sparse->mat, rhs, nullptr, preconditioner,
+                                                   effective_tol, effective_maxiter, restart,
+                                                   ilu_fill_factor, ilu_drop_tol);
 
   py::dict out;
   out["iterations"] = stats.iterations;
@@ -3244,7 +3361,8 @@ PYBIND11_MODULE(_core, m) {
         py::arg("maxiter") = 0,
         py::arg("preconditioner") = "none",
         py::arg("ilu_fill_factor") = 10,
-        py::arg("ilu_drop_tol") = 1e-4);
+        py::arg("ilu_drop_tol") = 1e-4,
+        py::arg("restart") = 30);
   m.def("sparse_solve_stats", &core_sparse_solve_stats,
         py::arg("a"),
         py::arg("b"),
@@ -3253,7 +3371,8 @@ PYBIND11_MODULE(_core, m) {
         py::arg("maxiter") = 0,
         py::arg("preconditioner") = "none",
         py::arg("ilu_fill_factor") = 10,
-        py::arg("ilu_drop_tol") = 1e-4);
+        py::arg("ilu_drop_tol") = 1e-4,
+        py::arg("restart") = 30);
   m.def("sparse_factorize", &core_sparse_factorize, py::arg("a"));
 
   py::class_<SparseCholesky>(m, "SparseCholesky")

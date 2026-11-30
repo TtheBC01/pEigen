@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from . import _core, decomp, linalg, sparse
 
+#: The installed pEigen version (PEP 440), compiled into the extension at build time.
+__version__: str = _core.build_config()["version"]
 
 def build_config() -> dict:
     """Return compile-time build configuration for this extension."""
