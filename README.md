@@ -202,14 +202,14 @@ On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (m
 
 | Routine | 256 | 512 | 1024 | 2048 |
 |---------|-----|-----|------|------|
-| `cholesky` | 2.1× | 1.7× | 1.8× | 1.2× |
-| `lu` | 1.8× | 1.9× | 1.7× | 1.3× |
-| `det` / `slogdet` | 1.1–1.2× | 1.3× | 1.1× | 1.0× |
-| `inv` | 1.0× | 1.1× | 1.9× | 1.7× |
+| `cholesky` | 1.8× | 1.8× | 1.6× | 1.2× |
+| `lu` | 1.6× | 1.8× | 1.7× | 1.3× |
+| `det` / `slogdet` | 1.1× | 1.3× | 1.0× | 1.0× |
+| `inv` | 1.0× | 1.1× | 1.9× | 1.8× |
 | `eig` | 1.0× | 1.4× | 1.3× | — |
-| `eigvals` | 0.9× | 1.4× | 1.3× | — |
+| `eigvals` | 0.9× | 1.3× | 1.3× | — |
 
-`lstsq` is on par with NumPy (both run the same `dgelsd`), and `pinv` is 0.9–1.05× (it is bounded by `svd`).
+`lstsq` is on par with NumPy (both run the same `dgelsd`), and `pinv` is 0.9–1.1× (it is bounded by `svd`).
 
 #### Matrix norm (`norm`)
 
@@ -330,7 +330,7 @@ Pick the Krylov method by the matrix: CG for symmetric positive definite, MINRES
 
 GMRES is left-preconditioned (it stops on the residual of `M⁻¹Ax = M⁻¹b`), and SciPy's `minres` stops on a residual relative to `‖A‖‖x‖` rather than `‖b‖`: at `rtol=1e-8` it returned true relative residuals of 1e-5 to 1e-3 on a shifted 2D Laplacian. pEigen's `tol` always means the true `norm(b - Ax)/norm(b)`, checked after every solve.
 
-**Performance** (Apple M1 Pro, single right-hand side, n = 1,024–16,384, `python benchmarks/bench_sparse.py`): MINRES is 1.2–3.6× faster than SciPy's `minres` on a shifted 2D Laplacian, with SciPy's `rtol` tightened until it reaches the same true residual. GMRES(30) on advection–diffusion is on par with SciPy's `gmres` (n = 16,384) to 5.7× faster unpreconditioned, and 1.7–2.2× faster with ILU (SciPy using `spilu` with the same fill and drop settings). Unpreconditioned, both libraries take the same number of iterations, so the gain is per-iteration overhead and is largest on small problems.
+**Performance** (Apple M1 Pro, single right-hand side, n = 1,024–16,384, `python benchmarks/bench_sparse.py`): MINRES is 1.2–3.5× faster than SciPy's `minres` on a shifted 2D Laplacian, with SciPy's `rtol` tightened until it reaches the same true residual. GMRES(30) on advection–diffusion is on par with SciPy's `gmres` (n = 16,384) to 5.6× faster unpreconditioned, and 1.7–2.1× faster with ILU (SciPy using `spilu` with the same fill and drop settings). Unpreconditioned, both libraries take the same number of iterations, so the gain is per-iteration overhead and is largest on small problems.
 
 CG preconditioners: for Poisson-like operators `"ichol"` typically halves the iteration count (on a 100x100 5-point Laplacian: 186 iterations unpreconditioned, 77 with `"ichol"`); `"jacobi"` helps when the diagonal varies a lot. For a repeated or hard SPD solve, a direct `cholesky(A)` is often faster still.
 
@@ -426,7 +426,7 @@ L, D, p = fac.L(), fac.D(), fac.P()      # the factors: K[p][:, p] == L @ D @ L.
 - **Low-fill problems (2D meshes, graph Laplacians):** factorization is 1.8–6× faster than SciPy's default `splu`, 1.2–2× faster than `splu` configured for symmetric matrices, and 5–35% faster than CHOLMOD's simplicial mode. Solves with many right-hand sides use a blocked kernel and beat every CHOLMOD mode on these problems.
 - **High-fill problems (3D meshes, very large 2D grids):** supernodal solvers win. CHOLMOD's default mode was about 4× faster on a 512² grid and 20–45× faster on a 40³ grid (20–30× single-threaded), and symmetric-mode `splu` was up to about 1.7× faster. pEigen is still about 1.7× faster than default `splu` there.
 - Single-RHS solves are 1.4–2× slower than CHOLMOD's on low-fill problems, and up to 3× slower on 3D meshes.
-- **`mode="multifrontal"` (experimental)** uses dense fronts, so it changes the high-fill picture: it factors 3D meshes 3–9× faster than `ldlt` (40³ grid: 10.9 s → 1.25 s) and is within about 15% of CHOLMOD's supernodal mode on 2D meshes and graphs. On 3D meshes it is still 1.3–3.7× slower than CHOLMOD with the same AMD ordering. Single-RHS solves are on par with CHOLMOD's. Solves with many right-hand sides use a supernodal blocked kernel and were the fastest of all tested solvers on every problem (32 RHS): 1.05–1.5× faster than `ldlt` on low-fill problems, 3–6× faster on 3D meshes, and 1.1–4.4× faster than CHOLMOD's best mode. That kernel's copy of `L` is built on the first many-RHS solve after each factorization, a one-time cost of 0.25–0.65× the factorization (2–9 steady-state solves), and it roughly doubles the factor's memory. `ldlt` stays the default while `multifrontal` is experimental.
+- **`mode="multifrontal"` (experimental)** uses dense fronts, so it changes the high-fill picture: it factors 3D meshes 3–9× faster than `ldlt` (40³ grid: 10.9 s → 1.25 s) and is within about 15% of CHOLMOD's supernodal mode on 2D meshes and graphs. On 3D meshes it is still 1.3–3.7× slower than CHOLMOD with the same AMD ordering. Single-RHS solves are on par with CHOLMOD's. Solves with many right-hand sides use a supernodal blocked kernel and were the fastest of all tested solvers on every problem (32 RHS): 1.05–1.5× faster than `ldlt` on low-fill problems, 3–6× faster on 3D meshes, and 1.2–4.3× faster than CHOLMOD's best mode. That kernel's copy of `L` is built on the first many-RHS solve after each factorization, a one-time cost of 0.25–0.65× the factorization (2–9 steady-state solves), and it roughly doubles the factor's memory. `ldlt` stays the default while `multifrontal` is experimental.
 
 #### Sparse least squares (`lstsq`)
 
@@ -498,11 +498,11 @@ To count the eigenvalues below a value `σ`, without computing them, use the ine
 
 | Problem | SciPy `eigsh` | ARPACK + CHOLMOD | pEigen `eigsh` | vs SciPy |
 |---------|---------------|------------------|----------------|----------|
-| 2D Laplacian 300 × 313, smallest (`sigma=0`) | 747 ms | 402 ms | 340 ms | 2.2× |
-| 3D Laplacian 40³, smallest (`sigma=0`) | 26.8 s | 1.73 s | 2.93 s | 9.1× |
-| 2D Laplacian 300 × 313, interior (`sigma=4.001`) | 1.05 s | — | 507 ms | 2.1× |
-| 2D Laplacian 300 × 313, largest (`which="LA"`) | 39.9 s | — | 35.7 s | 1.1× |
-| 2D Laplacian 300 × 313 with mass matrix, smallest (`sigma=0`) | 786 ms | 439 ms | 367 ms | 2.1× |
+| 2D Laplacian 300 × 313, smallest (`sigma=0`) | 736 ms | 399 ms | 323 ms | 2.3× |
+| 3D Laplacian 40³, smallest (`sigma=0`) | 24.6 s | 1.69 s | 2.77 s | 8.9× |
+| 2D Laplacian 300 × 313, interior (`sigma=4.001`) | 1.12 s | — | 449 ms | 2.5× |
+| 2D Laplacian 300 × 313, largest (`which="LA"`) | 27.9 s | — | 21.1 s | 1.3× |
+| 2D Laplacian 300 × 313 with mass matrix, smallest (`sigma=0`) | 742 ms | 428 ms | 358 ms | 2.1× |
 
 Eigenvalues agree with SciPy's to 4e-13 or better. On the 3D mesh, ARPACK + CHOLMOD is faster because CHOLMOD factors `A` faster (0.57 s against 1.48 s, see `cholesky(mode="multifrontal")`); the Lanczos iterations themselves take about as long in both. Without `sigma` the cost is in matrix-vector products and iterations, so the two methods are close.
 

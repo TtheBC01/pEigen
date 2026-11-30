@@ -184,7 +184,7 @@
         </table>
       </div>
       <p>The algorithm is a thick-restart Lanczos method (Wu and Simon) with full reorthogonalization, written for pEigen; it does not use ARPACK. With a shift, <code>which</code> applies to <code>1 / (λ − σ)</code>, as in SciPy. Because the LDLᵀ pivots, an interior shift (an indefinite <code>A − σM</code>) works; a shift equal to an eigenvalue raises <code>LinAlgError</code>. Without a shift, <code>"SM"</code> and <code>"SA"</code> converge slowly: pass <code>sigma</code> instead.</p>
-      <p>Against SciPy's <code>eigsh</code> (ARPACK with SuperLU), pEigen was 2.1–2.2× faster on 2D meshes and 9× faster on a 3D mesh with shift-invert, and 1.1× faster without. ARPACK given a CHOLMOD factorization is 1.2× slower on 2D meshes but faster on the 3D mesh, where CHOLMOD factors faster.</p>
+      <p>Against SciPy's <code>eigsh</code> (ARPACK with SuperLU), pEigen was 2.1–2.5× faster on 2D meshes and 8.9× faster on a 3D mesh with shift-invert, and 1.3× faster without. ARPACK given a CHOLMOD factorization is 1.2× slower on 2D meshes but faster on the 3D mesh, where CHOLMOD factors faster.</p>
       <div class="callout">
         <p><strong>Counting eigenvalues:</strong> the number of eigenvalues below σ is the number of negative pivots of an LDLᵀ factorization of <code>A − σM</code> (Sylvester's law of inertia): <code>sparse.cholesky(A - σ*M, mode="multifrontal").inertia[1]</code>. That is one factorization, with no eigenvalues computed, and a quick way to choose <code>k</code> for an interval.</p>
       </div>

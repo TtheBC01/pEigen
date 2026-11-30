@@ -144,9 +144,9 @@ sign, logdet = fac.slogdet()</code></pre></div>
     <h2>Performance at a glance</h2>
     <p class="section-intro">Single-threaded on an Apple M1 Pro, against SciPy's SuperLU and CHOLMOD (via scikit-sparse). CHOLMOD is still faster at factorizing 3D meshes; the <a href="benchmarks.html">benchmarks page</a> has every number, including the cases pEigen loses.</p>
     <div class="stats">
-      <div class="stat"><div class="value">1.8–6×</div><div class="label">faster sparse Cholesky factorization than SciPy's default <code>splu</code> on 2D meshes and graphs</div></div>
+      <div class="stat"><div class="value">1.9–5.7×</div><div class="label">faster sparse Cholesky factorization than SciPy's default <code>splu</code> on 2D meshes and graphs</div></div>
       <div class="stat"><div class="value">3–9×</div><div class="label">faster 3D-mesh factorization with <code>mode="multifrontal"</code> than the default simplicial LDLᵀ</div></div>
-      <div class="stat"><div class="value">1.1–4.4×</div><div class="label">faster 32-right-hand-side solves than CHOLMOD's best mode, on every problem tested</div></div>
+      <div class="stat"><div class="value">1.2–4.3×</div><div class="label">faster 32-right-hand-side solves than CHOLMOD's best mode, on every problem tested</div></div>
     </div>
   </div>
 </section>
