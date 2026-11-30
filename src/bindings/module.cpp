@@ -788,6 +788,8 @@ static ColMatrix cholesky_factor(ColMatrix m, bool upper, const std::string &met
     } else {
       m.triangularView<Eigen::StrictlyUpper>().setZero();
     }
+    // Reference LAPACK rejects a NaN pivot, but OpenBLAS's dpotrf lets it through.
+    if (!m.allFinite()) raise_linalg_error("matrix is not positive definite");
     return m;
 #endif
   }

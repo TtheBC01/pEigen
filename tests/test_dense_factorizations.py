@@ -204,7 +204,8 @@ def test_result_types_match_numpy():
     a = rand((5, 5), 30)
     r = linalg.eig(a)
     assert type(r).__name__ == "EigResult" and r.eigenvalues is r[0] and r.eigenvectors is r[1]
-    assert linalg.eigvals(np.eye(3)).dtype == np.linalg.eigvals(np.eye(3)).dtype
+    # Always complex, as NumPy >= 2.5 does (older NumPy returns float64 for real spectra).
+    assert linalg.eigvals(np.eye(3)).dtype == np.complex128
     sd = linalg.slogdet(a)
     assert type(sd).__name__ == "SlogdetResult" and sd.sign == np.linalg.slogdet(a).sign
     npt.assert_allclose(sd.logabsdet, np.linalg.slogdet(a).logabsdet, rtol=1e-13)

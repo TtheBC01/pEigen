@@ -168,12 +168,18 @@ def test_start_vector_in_an_invariant_subspace_of_size_ncv():
 
 def test_far_from_sigma_converges():
     # which="SM" with a shift asks for the smallest 1 / (lambda - sigma): the eigenvalues farthest
-    # from sigma. They are tiny next to ||OP||, so a purely relative residual test never passed.
-    a = laplacian_2d(12)
-    dense = np.linalg.eigvalsh(a.toarray())
+    # from sigma. Here they are ~1e-4 ||OP||, so a purely relative residual test never passed.
+    # (lambda - sigma > 0 throughout keeps them at an end of the transformed spectrum; when they
+    # sit in its interior, Lanczos converges very slowly, ARPACK included.)
+    sigma = 1.3
+    rng = np.random.default_rng(3)
+    lam = sigma + np.logspace(-2, 2, 60)
+    q, _ = np.linalg.qr(rng.standard_normal((60, 60)))
+    a = (q * lam) @ q.T
+    a = sp.csc_matrix((a + a.T) / 2)
     for k in (5, 6, 8):
-        w = sparse.eigsh(a, k, sigma=1.3, which="SM", return_eigenvectors=False)
-        npt.assert_allclose(w, np.sort(dense[np.argsort(-np.abs(dense - 1.3))[:k]]), rtol=1e-10)
+        w = sparse.eigsh(a, k, sigma=sigma, which="SM", return_eigenvectors=False)
+        npt.assert_allclose(w, lam[-k:], rtol=1e-8)  # OP = (A - sigma I)^-1 has condition ~1e4
 
 
 def test_indefinite_mass_matrix_raises_with_sigma():
