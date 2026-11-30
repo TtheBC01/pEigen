@@ -134,11 +134,17 @@ def test_lstsq_rank_deficient_and_rcond(method):
     assert rank == rankn == 9 and res.shape == resn.shape == (0,)
     npt.assert_allclose(x, xn, atol=1e-10)  # minimum-norm solution
     # A large rcond drops singular values: same as NumPy with the same cutoff.
-    for rcond in (0.5, -1.0):
-        x, _, rank, _ = linalg.lstsq(a, b, rcond, method=method)
-        xn, _, rankn, _ = np.linalg.lstsq(a, b, rcond=rcond)
-        assert rank == rankn
-        npt.assert_allclose(x, xn, atol=1e-10)
+    x, _, rank, _ = linalg.lstsq(a, b, 0.5, method=method)
+    xn, _, rankn, _ = np.linalg.lstsq(a, b, rcond=0.5)
+    assert rank == rankn
+    npt.assert_allclose(x, xn, atol=1e-10)
+    # rcond < 0 means machine precision. (Not on `a`: its zero singular value is rounding noise
+    # right at that cutoff, so the rank there depends on the BLAS.)
+    full = rand((40, 10), 8)
+    x, _, rank, _ = linalg.lstsq(full, b, -1.0, method=method)
+    xn, _, rankn, _ = np.linalg.lstsq(full, b, rcond=-1.0)
+    assert rank == rankn == 10
+    npt.assert_allclose(x, xn, atol=1e-10)
 
 
 @pytest.mark.parametrize("method", METHODS)
