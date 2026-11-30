@@ -5,7 +5,7 @@
 Key facts:
 
 - The distribution name is `peigentux`, but the import name is `peigen`. `pip install peigen` installs an unrelated project.
-- Current version: 2.2.0. Wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS) and macOS (arm64, x86_64; Accelerate). No Windows, musllinux or free-threaded wheels.
+- Current version: 2.3.0. Wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS) and macOS (arm64, x86_64; Accelerate). No Windows, musllinux or free-threaded wheels.
 - All routines work in real float64. Integer and float32 input is converted; complex input raises TypeError.
 - Sparse input may be any SciPy sparse format (`*_matrix` or `*_array`); it is never modified in place. Dimensions and nonzero counts must fit in 32-bit indices.
 - Modules: `peigen.linalg` (dense), `peigen.sparse` (sparse; needs SciPy), `peigen.decomp` (reusable decomposition objects). `peigen.__version__` is the installed version; `peigen.show_build_config()` reports the linked BLAS/LAPACK.

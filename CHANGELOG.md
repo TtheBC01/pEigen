@@ -5,6 +5,14 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-11-30
+
+A sparse symmetric eigensolver, the remaining dense NumPy/SciPy factorizations (Cholesky, LU,
+determinants, inverse, least squares, pseudo-inverse, general eigenvalues), MINRES and GMRES for
+`sparse.solve`, and `peigen.__version__`. No breaking changes. Iterative solves now release the
+GIL, and an iterative solve that cannot reach the requested true residual fails fast instead of
+running to `maxiter`.
+
 ### Added
 
 - `sparse.eigsh(a, k=6, M=None, sigma=None, which="LM", ...)`: `k` eigenpairs of a sparse
@@ -192,7 +200,8 @@ the import name is still `peigen`. The unrelated `peigen` project on PyPI is not
 Boost.Python bindings exposing `dense_matrix` / `sparse_matrix` objects and decomposition methods
 (module `libpeigen`), built from source only and never published to PyPI. Not maintained.
 
-[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/TtheBC01/pEigen/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/TtheBC01/pEigen/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/TtheBC01/pEigen/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/TtheBC01/pEigen/releases/tag/v2.0.0
