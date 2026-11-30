@@ -99,9 +99,12 @@ def test_generalized_with_consistent_mass_matrix():
     h = 1.0 / (n + 1)
     k = sp.diags([-1.0, 2.0, -1.0], [-1, 0, 1], shape=(n, n)).tocsc() / h
     m = sp.diags([1.0, 4.0, 1.0], [-1, 0, 1], shape=(n, n)).tocsc() * (h / 6)
-    dense = sla.eigh(k.toarray(), m.toarray(), eigvals_only=True)
+    # Exact eigenvalues of the discrete problem. (A dense generalized eigh is only good to
+    # ~eps * lambda_max here, ~1e-11 relative for the smallest, and varies with BLAS threading.)
+    c = np.cos(np.arange(1, 7) * np.pi * h)
+    exact = 6 / h**2 * (1 - c) / (2 + c)
     w, v = sparse.eigsh(k, 6, M=m, sigma=0.0)
-    npt.assert_allclose(w, dense[:6], rtol=1e-11)
+    npt.assert_allclose(w, exact, rtol=1e-11)
     check_pairs(k, w, v, m, atol=1e-8)
     npt.assert_allclose(np.sqrt(w[:3]) / np.pi, [1, 2, 3], rtol=1e-3)  # u'' = -lambda u on (0, 1)
 
