@@ -299,7 +299,7 @@ x = sparse.solve(A, b, method="bicgstab", tol=1e-8, maxiter=5000)
 | `tol=1e-8` | Relative residual tolerance for iterative methods (`norm(Ax-b)/norm(b)`). |
 | `maxiter=None` | Iteration cap for the iterative methods. Default: `2 * n` where `n = A.shape[0]`. For GMRES it counts inner iterations, not restart cycles. |
 | `restart=30` | GMRES only. Krylov basis size between restarts: larger converges in fewer iterations but stores `restart` vectors of length `n`. |
-| `preconditioner="none"` | Identity preconditioner (unpreconditioned). |
+| `preconditioner="none"` | Identity preconditioner (unpreconditioned). BiCGSTAB always applies Eigen's diagonal scaling. |
 | `preconditioner="jacobi"` | CG, MINRES, GMRES. Diagonal (Jacobi) preconditioner; for MINRES it is `1 / abs(diag(A))`, which stays positive definite (as MINRES requires) when the diagonal has negative entries. |
 | `preconditioner="ichol"` | CG only. Zero-fill incomplete Cholesky via Eigen `IncompleteCholesky`, in the matrix's own ordering (symmetric, so it suits CG). |
 | `preconditioner="ilu"` | GMRES: incomplete LU via Eigen `IncompleteLUT`. CG: **deprecated** (`DeprecationWarning`; removal planned for 3.0), because `IncompleteLUT` is not symmetric and CG can fail to converge with it; use `"ichol"`. |
@@ -311,7 +311,8 @@ x = sparse.solve(A, b, method="bicgstab", tol=1e-8, maxiter=5000)
 - `A` must be square sparse; `b` must have length `n` (1D) or shape `(n, k)` (2D).
 - A preconditioner a method doesn't support (see the table above; BiCGSTAB and the direct methods take none) raises `ValueError`.
 - Iterative solvers raise `RuntimeError` if they do not converge within `maxiter` at the requested tolerance.
-- Convergence is judged by the true residual. Eigen's solvers stop on a recursively updated residual, which can drift from the true `norm(b - Ax)/norm(b)` (badly so for BiCGSTAB on convection-dominated problems). After each solve pEigen recomputes the true residual; if it is more than 10x above `tol`, the solver restarts from its current iterate (up to 5 times, within the same `maxiter` budget) and raises `RuntimeError` if the residual still misses. A `tol` below what double precision can reach for the problem therefore raises instead of returning a less accurate answer.
+- Iterative solves release the GIL, so other Python threads keep running (and several solves can run in parallel threads).
+- Convergence is judged by the true residual. Eigen's solvers stop on a recursively updated residual, which can drift from the true `norm(b - Ax)/norm(b)` (badly so for BiCGSTAB on convection-dominated problems). After each solve pEigen recomputes the true residual; if it is more than 10x above `tol`, the solver restarts from its current iterate with its own stopping test tightened by the amount it missed (up to 5 times, within the same `maxiter` budget), and raises `RuntimeError` if the residual still misses or a restart fails to halve it. A `tol` below what double precision can reach for the problem therefore raises instead of returning a less accurate answer.
 - LU raises `RuntimeError` if factorization or solve fails.
 
 **When to use which method:**

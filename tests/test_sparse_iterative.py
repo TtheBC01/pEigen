@@ -1,5 +1,8 @@
 """MINRES and GMRES in sparse.solve / sparse.solve_stats."""
 
+import re
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import numpy.testing as npt
 import pytest
@@ -100,6 +103,34 @@ def test_gmres_unstable_ilu_raises_with_hint():
     b = np.random.default_rng(0).random(900)
     with pytest.raises(RuntimeError, match="does not pivot"):
         sparse.solve(INDEFINITE, b, method="gmres", preconditioner="ilu")
+
+
+def test_hopeless_restarts_fail_fast():
+    # Restarts with a tightened tolerance must not spend the whole maxiter (2 n = 20000 here) when
+    # they make no progress: that turned an instant failure into minutes on large problems.
+    a = (laplacian_2d(100) - 2.5 * sp.eye(10000)).tocsc()
+    b = np.random.default_rng(0).random(10000)
+    with pytest.raises(RuntimeError) as err:
+        sparse.solve(a, b, method="gmres", preconditioner="ilu")
+    iterations = int(re.search(r"iters=(\d+)", str(err.value)).group(1))
+    assert iterations < 2000
+
+
+def test_minres_nonsymmetric_hint():
+    a = sp.diags([-1.5, 2.0, -0.5], [-1, 0, 1], shape=(400, 400)).tocsc()
+    with pytest.raises(RuntimeError, match="symmetric"):
+        sparse.solve(a, np.ones(400), method="minres")
+
+
+def test_iterative_solves_from_threads():
+    # The iterative solvers release the GIL; concurrent solves must not interfere.
+    b = np.random.default_rng(5).standard_normal((NONSYMMETRIC.shape[0], 4))
+    expected = [sparse.solve(NONSYMMETRIC, b[:, j], method="gmres", tol=1e-10) for j in range(4)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda j: sparse.solve(NONSYMMETRIC, b[:, j], method="gmres", tol=1e-10),
+                                range(4)))
+    for x, x0 in zip(results, expected):
+        npt.assert_array_equal(x, x0)
 
 
 @pytest.mark.parametrize("method", ["minres", "gmres"])

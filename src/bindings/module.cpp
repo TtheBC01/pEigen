@@ -2940,36 +2940,38 @@ static IterativeStats iterative_solve_checked(Solver &solver,
 
   st.residual = true_relative_residual(mat, b, x);
   const double limit = residual_limit(tol);
+  // A restart that recovers needs a fraction of the first solve's work. One that cannot (an
+  // unstable preconditioner, a tol below rounding) would otherwise run to maxiter, which on a
+  // large problem turns a failure that should be instant into minutes.
+  const int restart_budget = std::max(4 * st.iterations, 100);
   int restarts = 0;
   double inner_tol = tol;
   while (st.residual > limit && restarts < kMaxResidualRestarts && st.iterations < maxiter) {
     ++restarts;
+    const double before = st.residual;
     // Tighten the solver's own stopping test by the factor the true residual missed by. A
     // restart alone resets a drifted recursion (CG, BiCGSTAB), but a solver that stops on a
     // different residual, such as left-preconditioned GMRES (||M^-1 r||), would find its test
-    // already met and return at once.
+    // already met and return at once. The tightened tolerance is ours, so the solver's own
+    // verdict on it does not matter: only the true residual decides.
     inner_tol = std::max(inner_tol * 0.5 * tol / st.residual, std::numeric_limits<double>::epsilon());
     solver.setTolerance(inner_tol);
-    solver.setMaxIterations(maxiter - st.iterations);
+    solver.setMaxIterations(std::min(maxiter - st.iterations, restart_budget));
     const Eigen::VectorXd guess = x;
     x = solver.solveWithGuess(b, guess);
     st.iterations += static_cast<int>(solver.iterations());
     st.error = solver.error();
     st.residual = true_relative_residual(mat, b, x);
-    // The tightened tolerance is ours, not the caller's: a true residual within `limit` is
-    // success even if the solver could not reach inner_tol.
-    if (solver.info() != Eigen::Success && st.residual > limit) {
-      throw_not_converged();
-    }
+    if (st.residual > 0.5 * before) break;  // no real progress: further restarts won't help
   }
 
   if (st.residual > limit) {
     throw std::runtime_error(
-        name + " did not converge: its residual estimate reached tol, but the true relative "
-               "residual ||b - Ax||/||b|| = " +
-        format_sci(st.residual) + " exceeds tol=" + format_sci(tol) +
-        " (iters=" + std::to_string(st.iterations) + ", restarts=" + std::to_string(restarts) +
-        ")" + hint);
+        name + " did not converge: the solver's own residual estimate reached tol, but the true "
+               "relative residual ||b - Ax||/||b|| = " +
+        format_sci(st.residual) + " exceeds tol=" + format_sci(tol) + " (iters=" +
+        std::to_string(st.iterations) + ", restarts from the current iterate=" +
+        std::to_string(restarts) + ")" + hint);
   }
   return st;
 }
@@ -2984,6 +2986,9 @@ static IterativeStats run_iterative(Solver &solver,
                                     int maxiter,
                                     const std::string &name,
                                     const std::string &hint = "") {
+  // Nothing below touches Python objects (mat, rhs and out view buffers the caller keeps alive),
+  // so other Python threads can run during the solve.
+  py::gil_scoped_release release;
   solver.setTolerance(tol);
   solver.setMaxIterations(maxiter);
   solver.compute(mat);
@@ -3083,13 +3088,16 @@ static IterativeStats run_minres(const Sparse &mat,
                                  int maxiter) {
   constexpr int UpLo = Eigen::Lower | Eigen::Upper;
   const std::string name = "MINRES";
+  // Not checked up front (as for CG): a nonsymmetric matrix just fails the true-residual check.
+  const std::string hint = "; MINRES requires a symmetric matrix with both triangles stored "
+                           "(use method='gmres' or 'bicgstab' otherwise)";
   if (preconditioner == "none") {
     Eigen::MINRES<Sparse, UpLo, Eigen::IdentityPreconditioner> solver;
-    return run_iterative(solver, mat, rhs, out, tol, maxiter, name);
+    return run_iterative(solver, mat, rhs, out, tol, maxiter, name, hint);
   }
   if (preconditioner == "jacobi") {
     Eigen::MINRES<Sparse, UpLo, AbsDiagonalPreconditioner> solver;
-    return run_iterative(solver, mat, rhs, out, tol, maxiter, name);
+    return run_iterative(solver, mat, rhs, out, tol, maxiter, name, hint);
   }
   throw py::value_error("preconditioner for method='minres' must be one of: none, jacobi "
                         "(MINRES needs a symmetric positive definite preconditioner)");

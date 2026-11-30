@@ -84,8 +84,9 @@ def solve(
 
     For the iterative methods, ``tol`` is the target relative residual ``||b - a x|| / ||b||``.
     After the solver stops, the true residual is recomputed; if it misses ``tol`` (by more than a
-    factor of 10) the solver restarts from its current iterate, and ``RuntimeError`` is raised if
-    that doesn't recover. ``RuntimeError`` is also raised when ``maxiter`` is reached (default
+    factor of 10) the solver restarts from its current iterate with its own stopping test
+    tightened, and ``RuntimeError`` is raised if that doesn't recover. Iterative solves release
+    the GIL. ``RuntimeError`` is also raised when ``maxiter`` is reached (default
     ``2 n``; for GMRES it counts inner iterations, not restart cycles).
 
     ``preconditioner`` is ``"none"`` or, depending on ``method``:

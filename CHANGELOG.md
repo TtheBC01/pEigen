@@ -36,6 +36,13 @@ All notable changes to pEigen are documented here. The project follows
 
 ### Changed
 
+- Iterative solves (`sparse.solve`/`solve_stats` with `cg`, `minres`, `gmres`, `bicgstab`)
+  release the GIL.
+- The true-residual restart now tightens the solver's own stopping test by the factor the true
+  residual missed, and gives up as soon as a restart fails to halve the residual (each restart
+  is also capped at 4× the first solve's iterations, at least 100). Left-preconditioned GMRES needs the
+  tightening: its own test is on `‖M⁻¹r‖`, already met at the restart. The cap keeps hopeless
+  solves (an unstable ILU, say) failing in a fraction of a second instead of running to `maxiter`.
 - Asking for a preconditioner a method doesn't support raises `ValueError` naming the methods
   that take one (it used to say only CG did).
 
