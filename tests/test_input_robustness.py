@@ -150,24 +150,23 @@ def test_factorize_singular_raises():
         sparse.factorize(a)
 
 
-# --- complex input to the sparse routines is rejected instead of silently truncated -------------
-# (The dense routines support complex input; see tests/test_dense_complex.py.)
+# --- complex input is computed in complex, never silently truncated to real ---------------------
+# (Full coverage in tests/test_dense_complex.py and tests/test_sparse_complex.py.)
 
 
 @pytest.mark.parametrize(
     "call",
     [
-        lambda z, b: sparse.spmm(z, b[:, None]),
-        lambda z, b: sparse.spspmm(z, z),
+        lambda z, b: sparse.spmm(z, b[:, None])[:, 0],
         lambda z, b: sparse.solve(z, b),
-        lambda z, b: sparse.factorize(z),
-        lambda z, b: sparse.solve(sp.eye(3, format="csc"), b + 1j),
+        lambda z, b: sparse.factorize(z).solve(b),
+        lambda z, b: sparse.solve(sp.eye(3, format="csc"), b * (1 + 1j)),
     ],
 )
-def test_sparse_complex_rejected(call):
-    z = sp.csc_matrix(np.eye(3) + 1j * np.eye(3))
-    with pytest.raises(TypeError, match="complex"):
-        call(z, np.ones(3))
+def test_sparse_complex_not_truncated(call):
+    z = sp.csc_matrix(np.eye(3) * (1 + 1j))
+    x = call(z, np.ones(3))
+    assert np.iscomplexobj(x) and np.all(x.imag != 0)
 
 
 def test_norm_complex_matches_numpy():

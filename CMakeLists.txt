@@ -41,6 +41,17 @@ if(MSVC)
   target_compile_options(_core_module PRIVATE /O2)
 else()
   target_compile_options(_core_module PRIVATE -O3)
+  # Complex multiplication as Fortran (and so LAPACK) does it: the plain four-multiply formula,
+  # not the C99 Annex G version, which calls __muldc3 to recover infinities from inf/NaN operands
+  # and makes every scalar complex product in Eigen's non-vectorized code a library call. Division
+  # keeps its range reduction (Smith's method), so it does not overflow. It applies to the dense
+  # routines too: a scalar product with an infinite or NaN operand gives NaN instead of a
+  # recovered infinity, as in LAPACK.
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag(-fcx-fortran-rules PEIGEN_HAS_CX_FORTRAN_RULES)
+  if(PEIGEN_HAS_CX_FORTRAN_RULES)
+    target_compile_options(_core_module PRIVATE -fcx-fortran-rules)
+  endif()
 endif()
 
 if(PEIGEN_USE_OPENMP)

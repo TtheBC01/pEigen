@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Examples: pEigen</title>
-<meta name="description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares, complex matrices and pandas DataFrames.">
+<meta name="description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares, dense and sparse complex matrices, and pandas DataFrames.">
 <link rel="canonical" href="https://peigentux.com/examples.html">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0e1726">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="pEigen">
 <meta property="og:title" content="Examples: pEigen">
-<meta property="og:description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares, complex matrices and pandas DataFrames.">
+<meta property="og:description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares, dense and sparse complex matrices, and pandas DataFrames.">
 <meta property="og:url" content="https://peigentux.com/examples.html">
 <meta name="twitter:card" content="summary">
 <link rel="alternate" type="text/plain" title="llms.txt" href="llms.txt">
@@ -47,7 +47,7 @@
   <nav class="toc" aria-label="On this page">
     <h2>On this page</h2>
     <ul>
-      <li><a href="#dense">Dense linear algebra</a></li><li><a href="#complex">Complex matrices</a></li><li><a href="#poisson">Sparse direct solvers</a></li><li><a href="#cg">Iterative solvers</a></li><li><a href="#interop">Interoperability</a></li><li><a href="#pandas">pandas</a></li><li><a href="#check">Check your build</a></li>
+      <li><a href="#dense">Dense linear algebra</a></li><li><a href="#complex">Complex matrices</a></li><li><a href="#poisson">Sparse direct solvers</a></li><li><a href="#landau">Complex sparse</a></li><li><a href="#cg">Iterative solvers</a></li><li><a href="#interop">Interoperability</a></li><li><a href="#pandas">pandas</a></li><li><a href="#check">Check your build</a></li>
     </ul>
   </nav>
   <article>
@@ -358,6 +358,35 @@ print(below, &quot;modes below 200; the 3 just above:&quot;, np.round(sparse.eig
 max relative error vs the exact modes: 3.1e-04
 26 modes below 200; the 3 just above: [209.4  209.54 219.36]</pre></div>
 <p>The last two of the six are one double eigenvalue, 5π² (modes (4, 1) and (2, 2)); <code>eigsh</code> returns both copies.</p>
+<h3 id="landau">Complex sparse: counting Landau levels with an LDLᴴ</h3>
+<p>Every sparse routine also takes complex matrices; where it needs a symmetric one it takes a Hermitian one. A magnetic field makes a hopping Hamiltonian complex Hermitian and collapses its low spectrum into flat Landau levels, each holding one state per flux quantum. That many equal eigenvalues defeat any Lanczos code (SciPy's ARPACK as well), but counting them is one factorization: the inertia of <code>H − E·I</code>, factored as <code>L D Lᴴ</code>.</p>
+<div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np
+import scipy.sparse as sp
+from peigen import sparse
+
+# An electron hopping on an L x L grid in a perpendicular magnetic field: each hop to the right
+# picks up the phase exp(2 pi i phi y) (Landau gauge, flux phi per plaquette), so the
+# Hamiltonian H = 4 I - T - T^H is complex Hermitian.
+L, phi = 100, 1 / 25
+idx = np.arange(L * L).reshape(L, L)                     # site (x, y) is idx[y, x]
+y = np.repeat(np.arange(L), L - 1)
+rows = np.r_[idx[:, :-1].ravel(), idx[:-1, :].ravel()]   # hops to the right, then up
+cols = np.r_[idx[:, 1:].ravel(), idx[1:, :].ravel()]
+hops = np.r_[np.exp(2j * np.pi * phi * y), np.ones(L * (L - 1))]
+T = sp.csc_matrix((hops, (rows, cols)), shape=(L * L, L * L))
+H = (4 * sp.eye(L * L) - T - T.conj().T).tocsc()          # 10,000 x 10,000
+
+# Landau levels sit near (n + 1/2) w_c with w_c = 4 pi phi. The number of eigenvalues below E is
+# the number of negative pivots of H - E I (Sylvester's law of inertia).
+w_c = 4 * np.pi * phi
+count = lambda E: sparse.cholesky(H - E * sp.eye(L * L), mode=&quot;multifrontal&quot;).inertia[1]
+print(&quot;flux quanta through the sample:&quot;, round(phi * (L - 1) ** 2))
+print(&quot;states below w_c:              &quot;, count(w_c))
+print(&quot;states below 2 w_c:            &quot;, count(2 * w_c))</code></pre></div>
+<div class="output">Output:<pre>flux quanta through the sample: 392
+states below w_c:               392
+states below 2 w_c:             798</pre></div>
+<p>The lowest level holds one state per flux quantum. Above it, states running along the edges of the sample fill the gaps between levels, so the second count is a little more than twice the first.</p>
 <h3 id="convdiff">Nonsymmetric systems: sparse LU and BiCGSTAB</h3>
 <p>For matrices that aren't symmetric, use a reusable sparse LU, or BiCGSTAB when a factorization is too expensive.</p>
 <div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np

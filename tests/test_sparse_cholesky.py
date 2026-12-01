@@ -199,9 +199,8 @@ def test_errors():
     fac = sparse.cholesky(sp.eye(3, format="csc"))
     with pytest.raises(ValueError):
         fac.solve(np.ones(4))
-    with pytest.raises(TypeError, match="complex"):
-        fac.solve(np.ones(3) * 1j)
-    with pytest.raises(TypeError, match="complex"):
+    npt.assert_allclose(fac.solve(np.ones(3) * 1j), np.ones(3) * 1j)  # real factor, complex b
+    with pytest.raises(ValueError, match="Hermitian"):
         sparse.cholesky(sp.eye(3, format="csc") * 1j)
 
 

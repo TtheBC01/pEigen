@@ -31,19 +31,6 @@ def _is_complex(arr: np.ndarray) -> bool:
     return arr.dtype == object and any(isinstance(v, (complex, np.complexfloating)) for v in arr.flat)
 
 
-def as_real_float64(a, name: str = "input") -> np.ndarray:
-    """Convert ``a`` to a float64 ndarray, rejecting complex input.
-
-    For routines without complex support (the sparse ones). ``np.asarray(z, dtype=np.float64)`` on
-    complex data silently drops the imaginary part (with only a ``ComplexWarning``), which would make
-    the routine return a wrong answer, so fail loudly instead.
-    """
-    arr = np.asarray(a)
-    if _is_complex(arr):
-        raise TypeError(f"{name} is complex; this routine supports only real (float64) data")
-    return _cast(arr, np.float64, name)
-
-
 def as_float64_or_complex128(a, name: str = "input") -> np.ndarray:
     """Convert ``a`` to complex128 if it is complex (complex64 included), else to float64."""
     arr = np.asarray(a)
