@@ -70,7 +70,7 @@ x2 = fac.solve(rhs)
 
 ## API overview
 
-All routines operate on real `float64` data. Real inputs of other dtypes (ints, `float32`) are converted to `float64`; complex inputs raise `TypeError` rather than silently discarding the imaginary part.
+The dense routines (`peigen.linalg` and the dense `peigen.decomp` classes) take real or complex input and compute in `float64` or `complex128`: ints and `float32` are converted to `float64`, `complex64` to `complex128`, and a real operand paired with a complex one is promoted, as in NumPy. A real matrix with a complex right-hand side (`solve`, `lstsq`, `LU.solve`, `Cholesky.solve`) is solved as its real and imaginary parts, so the matrix needs no complex copy. Complex input uses the LAPACK `z*` routines (or Eigen's complex solvers): `eigh` treats it as Hermitian and returns real eigenvalues, `cholesky` gives `a = L @ L.conj().T`, `svd`'s third factor is `V^H`, `slogdet`'s sign is a complex number of modulus 1, and `lu`'s `P` stays real, as in SciPy. The sparse routines are real only for now; complex input raises `TypeError` rather than silently discarding the imaginary part.
 
 pandas `DataFrame` and `Series` objects are accepted wherever an array is, and results are NumPy arrays, as with `numpy.linalg` and `scipy.linalg`. Operands are matched by position, not aligned on their index; to keep labels, wrap the result (`pd.Series(linalg.solve(A, b), index=A.columns)`). `NaN` propagates as in NumPy, and a mixed-dtype frame holding `pd.NA` raises `TypeError`, so drop or fill missing values first. pandas is not a dependency.
 
@@ -140,7 +140,7 @@ For tall-skinny matrices (`m > n`), reduced mode uses Eigen's thin-`Q` path (`ho
 
 #### Symmetric eigenproblems (`eigh`)
 
-Compute eigenvalues and optionally eigenvectors of a real symmetric matrix. These routines mirror `numpy.linalg.eigh` / `numpy.linalg.eigvalsh`.
+Compute eigenvalues (always real, ascending) and optionally eigenvectors of a real symmetric or complex Hermitian matrix. These routines mirror `numpy.linalg.eigh` / `numpy.linalg.eigvalsh`.
 
 ```python
 # Eigenvalues and orthonormal eigenvectors (columns of V)
@@ -150,7 +150,7 @@ w, V = linalg.eigh(A)
 w = linalg.eighvals(A)
 
 # Explicit backend selection
-w, V = linalg.eigh(A, method="lapack")   # LAPACK dsyevd
+w, V = linalg.eigh(A, method="lapack")   # LAPACK dsyevd (zheevr for complex A)
 w, V = linalg.eigh(A, method="eigen")    # Eigen SelfAdjointEigenSolver
 ```
 
@@ -159,7 +159,7 @@ w, V = linalg.eigh(A, method="eigen")    # Eigen SelfAdjointEigenSolver
 | `lower=True` | Use the lower triangle of `A` (LAPACK `uplo='L'`). Set `lower=False` to use the upper triangle instead. |
 | `eigenvectors=True` | Return `(w, V)`. Set `eigenvectors=False` to return only `w`. |
 | `method="auto"` | Use LAPACK when compiled in (default on release wheels); otherwise fall back to Eigen. |
-| `method="lapack"` | Force LAPACK `dsyevd` (divide-and-conquer). |
+| `method="lapack"` | Force LAPACK: `dsyevd` (divide and conquer) for real and `zheevr` (MRRR, about 2× faster than `zheevd`) for complex input with eigenvectors; `dsyevr` / `zheevr` for eigenvalues only. |
 | `method="eigen"` | Force Eigen's `SelfAdjointEigenSolver`. |
 
 `eighvals(a, ...)` is a convenience wrapper equivalent to `eigh(a, eigenvectors=False, ...)`.
@@ -194,7 +194,7 @@ ch = decomp.Cholesky(S)               # dpotrf; ch.solve(B), ch.logdet(), ch.L, 
 
 `lstsq(a, b, rcond=None)` returns `(x, residuals, rank, s)` exactly as `numpy.linalg.lstsq`: the minimum-norm solution from the SVD (LAPACK `dgelsd`, or Eigen's `BDCSVD`), with singular values `<= rcond * max(s)` treated as zero (default `eps * max(m, n)`). `residuals` holds the squared residual norm of each column of `b` when `a` has full column rank and `m > n`, and is empty otherwise. `pinv(a, rcond=None, hermitian=False)` matches `numpy.linalg.pinv` (default `rcond=1e-15`).
 
-On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (macOS 13.3+), which NumPy also uses and which is about 20% faster than the classic one. For the other routines the classic interface is as fast or faster (the newer `dgeev` is about 35% slower), so pEigen keeps it there.
+On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (macOS 13.3+), which NumPy also uses and which is about 20% faster than the classic one. For the other real routines the classic interface is as fast or faster (the newer `dgeev` is about 35% slower), so pEigen keeps it there. For complex input it is the other way round: the classic `z*` routines are 1.5–3.5× slower, so pEigen calls the newer ones (and the newer `zgemm` for `matmul`), except `zgeev`, where the classic one is about 20% faster. On a macOS without the newer interface, pEigen falls back to the classic one.
 
 #### General eigenproblem (`eig`)
 

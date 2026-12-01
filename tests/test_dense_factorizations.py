@@ -231,12 +231,12 @@ def test_eigvalsh_alias():
     npt.assert_allclose(linalg.eigvalsh(s), np.linalg.eigvalsh(s), rtol=1e-12)
 
 
-def test_unknown_method_and_complex_input():
+def test_unknown_method():
+    # Complex input is supported (tests/test_dense_complex.py).
     with pytest.raises(ValueError, match="method"):
         linalg.inv(np.eye(3), method="mkl")
-    for fn in (linalg.cholesky, linalg.inv, linalg.det, linalg.eig, linalg.lu):
-        with pytest.raises(TypeError, match="complex"):
-            fn(np.eye(3) * 1j)
+    with pytest.raises(ValueError, match="method"):
+        linalg.inv(np.eye(3) * 1j, method="mkl")
 
 
 @pytest.mark.parametrize("method", METHODS)

@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Examples: pEigen</title>
-<meta name="description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares and pandas DataFrames.">
+<meta name="description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares, complex matrices and pandas DataFrames.">
 <link rel="canonical" href="https://peigentux.com/examples.html">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0e1726">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="pEigen">
 <meta property="og:title" content="Examples: pEigen">
-<meta property="og:description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares and pandas DataFrames.">
+<meta property="og:description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares, complex matrices and pandas DataFrames.">
 <meta property="og:url" content="https://peigentux.com/examples.html">
 <meta name="twitter:card" content="summary">
 <link rel="alternate" type="text/plain" title="llms.txt" href="llms.txt">
@@ -47,7 +47,7 @@
   <nav class="toc" aria-label="On this page">
     <h2>On this page</h2>
     <ul>
-      <li><a href="#dense">Dense linear algebra</a></li><li><a href="#poisson">Sparse direct solvers</a></li><li><a href="#cg">Iterative solvers</a></li><li><a href="#interop">Interoperability</a></li><li><a href="#pandas">pandas</a></li><li><a href="#check">Check your build</a></li>
+      <li><a href="#dense">Dense linear algebra</a></li><li><a href="#complex">Complex matrices</a></li><li><a href="#poisson">Sparse direct solvers</a></li><li><a href="#cg">Iterative solvers</a></li><li><a href="#interop">Interoperability</a></li><li><a href="#pandas">pandas</a></li><li><a href="#check">Check your build</a></li>
     </ul>
   </nav>
   <article>
@@ -135,6 +135,52 @@ print(np.round(linalg.eigvals(R), 12))</code></pre></div>
 <div class="output">Output:<pre>log-likelihood 305.14
 (300, 5) 1.0 702.874 True
 [0.+2.j 0.-2.j 3.+0.j]</pre></div>
+<h3 id="complex">Complex matrices: a Hermitian Hamiltonian</h3>
+<p>Every dense routine takes complex input. <code>eigh</code> treats it as Hermitian, reads one triangle, and returns real eigenvalues with complex eigenvectors. This is a ring of sites threaded by a magnetic flux, whose spectrum is known in closed form.</p>
+<div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np
+from peigen import linalg
+
+# A ring of N sites threaded by a magnetic flux phi (in flux quanta). Hopping between neighbours
+# picks up a phase, so the tight-binding Hamiltonian is complex Hermitian.
+N, t, phi = 12, 1.0, 0.3
+hop = -t * np.exp(2j * np.pi * phi / N)
+H = np.zeros((N, N), dtype=complex)
+for j in range(N):
+    H[(j + 1) % N, j] = hop
+    H[j, (j + 1) % N] = np.conj(hop)
+
+E, psi = linalg.eigh(H)                    # real eigenvalues (ascending), complex eigenvectors
+print(E.dtype, psi.dtype)
+print(E[:4].round(4))
+
+exact = np.sort(-2 * t * np.cos(2 * np.pi * (np.arange(N) + phi) / N))
+print(np.allclose(E, exact), np.allclose(psi.conj().T @ psi, np.eye(N)))</code></pre></div>
+<div class="output">Output:<pre>float64 complex128
+[-1.9754 -1.8672 -1.5543 -1.2586]
+True True</pre></div>
+<h3 id="frequency-response">Frequency response with a complex <code>solve</code></h3>
+<p>Damping makes the dynamic stiffness <code>K - ω²M + iωC</code> complex; <code>solve</code> takes it as it is, with the real force vector promoted. Sweeping the drive frequency finds the resonances at the natural frequencies from <code>eigvalsh(K)</code>.</p>
+<div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example>import numpy as np
+from peigen import linalg
+
+# A chain of 40 masses joined by springs, with light damping, driven at one end. At angular
+# frequency w the steady-state amplitudes solve (K - w^2 M + i w C) x = f, a complex system.
+n = 40
+K = 2 * np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1)    # stiffness, both ends fixed
+M = np.eye(n)                                          # unit masses
+C = 0.002 * M                                          # damping
+f = np.zeros(n)
+f[0] = 1.0
+
+ws = np.linspace(0.01, 0.32, 3200)
+far_end = np.abs([linalg.solve(K - w**2 * M + 1j * w * C, f)[-1] for w in ws])
+peaks = ws[1:-1][(far_end[1:-1] &gt; far_end[:-2]) &amp; (far_end[1:-1] &gt; far_end[2:])]
+
+w_modes = np.sqrt(linalg.eigvalsh(K))                   # undamped natural frequencies
+print(&quot;resonance peaks:    &quot;, peaks[:4].round(4))
+print(&quot;natural frequencies:&quot;, w_modes[:4].round(4))</code></pre></div>
+<div class="output">Output:<pre>resonance peaks:     [0.0766 0.1531 0.2294 0.3053]
+natural frequencies: [0.0766 0.1531 0.2294 0.3053]</pre></div>
 </section>
 <section>
 <h2>Sparse direct solvers</h2>
@@ -402,7 +448,7 @@ C = sparse.spspmm(A, A.T)          # sparse @ sparse -&gt; scipy.sparse CSC
 print(np.allclose(Y, A @ B), C.format, C.shape)</code></pre></div>
 <div class="output">Output:<pre>True csc (1000, 1000)</pre></div>
 <h3 id="pandas">pandas DataFrames: a labeled regression</h3>
-<p>Every function accepts a pandas <code>DataFrame</code> or <code>Series</code> wherever it takes an array, and returns NumPy arrays, just as <code>numpy.linalg</code> and <code>scipy.linalg</code> do. Numeric columns of any dtype are converted to <code>float64</code>. To get labels back, wrap the result: a solution vector is indexed by the matrix's columns. pandas is not a dependency; these two examples also need <code>pip install pandas</code>.</p>
+<p>Every function accepts a pandas <code>DataFrame</code> or <code>Series</code> wherever it takes an array, and returns NumPy arrays, just as <code>numpy.linalg</code> and <code>scipy.linalg</code> do. Real numeric columns of any dtype are converted to <code>float64</code>, and complex ones to <code>complex128</code>. To get labels back, wrap the result: a solution vector is indexed by the matrix's columns. pandas is not a dependency; these two examples also need <code>pip install pandas</code>.</p>
 <div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example data-requires="pandas">import numpy as np
 import pandas as pd
 from peigen import linalg
