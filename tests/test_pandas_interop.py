@@ -71,6 +71,15 @@ DENSE = [
     ("pinv", lambda a, b, b2: linalg.pinv(a), TALL),
     ("eig", lambda a, b, b2: linalg.eig(a), GEN),
     ("eigvals", lambda a, b, b2: linalg.eigvals(a), GEN),
+    ("eigh(a, b)", lambda a, b, b2: linalg.eigh(a, a + np.eye(len(a))), SPD),
+    ("schur", lambda a, b, b2: linalg.schur(a), GEN),
+    ("schur sorted", lambda a, b, b2: linalg.schur(a, sort="lhp"), GEN),
+    ("hessenberg", lambda a, b, b2: linalg.hessenberg(a, calc_q=True), GEN),
+    ("expm", lambda a, b, b2: linalg.expm(a), GEN),
+    ("sqrtm", lambda a, b, b2: linalg.sqrtm(a), SPD),
+    ("logm", lambda a, b, b2: linalg.logm(a), SPD),
+    ("fractional_matrix_power", lambda a, b, b2: linalg.fractional_matrix_power(a, 0.3), SPD),
+    ("cosm", lambda a, b, b2: linalg.cosm(a), GEN),
     ("decomp.SVD.solve", lambda a, b, b2: decomp.SVD(a).solve(np.r_[b, b]), TALL),
 ]
 

@@ -59,6 +59,30 @@ void dgeev_(const char *jobvl, const char *jobvr, const lapack_int *n, double *a
             double *wi, double *vl, const lapack_int *ldvl, double *vr, const lapack_int *ldvr, double *work,
             const lapack_int *lwork, lapack_int *info, fortran_strlen jobvl_len, fortran_strlen jobvr_len);
 
+// LOGICAL arguments (gees's bwork, trsen's select) are Fortran default integers, the same size as
+// lapack_int. gees is always called with sort = 'N' (pEigen reorders with trsen), so its select
+// callback and bwork are never referenced and are passed as null.
+void dgees_(const char *jobvs, const char *sort, void *select, const lapack_int *n, double *a, const lapack_int *lda,
+            lapack_int *sdim, double *wr, double *wi, double *vs, const lapack_int *ldvs, double *work,
+            const lapack_int *lwork, lapack_int *bwork, lapack_int *info, fortran_strlen jobvs_len,
+            fortran_strlen sort_len);
+
+void dtrsen_(const char *job, const char *compq, const lapack_int *select, const lapack_int *n, double *t,
+             const lapack_int *ldt, double *q, const lapack_int *ldq, double *wr, double *wi, lapack_int *m, double *s,
+             double *sep, double *work, const lapack_int *lwork, lapack_int *iwork, const lapack_int *liwork,
+             lapack_int *info, fortran_strlen job_len, fortran_strlen compq_len);
+
+void dgehrd_(const lapack_int *n, const lapack_int *ilo, const lapack_int *ihi, double *a, const lapack_int *lda,
+             double *tau, double *work, const lapack_int *lwork, lapack_int *info);
+
+void dorghr_(const lapack_int *n, const lapack_int *ilo, const lapack_int *ihi, double *a, const lapack_int *lda,
+             const double *tau, double *work, const lapack_int *lwork, lapack_int *info);
+
+void dsygvd_(const lapack_int *itype, const char *jobz, const char *uplo, const lapack_int *n, double *a,
+             const lapack_int *lda, double *b, const lapack_int *ldb, double *w, double *work, const lapack_int *lwork,
+             lapack_int *iwork, const lapack_int *liwork, lapack_int *info, fortran_strlen jobz_len,
+             fortran_strlen uplo_len);
+
 // Complex (z*) counterparts. Complex routines take an extra real workspace (rwork); the Hermitian
 // eigensolvers are named he* where the real ones are sy*.
 //
@@ -131,6 +155,32 @@ PEIGEN_DECLARE_ZLAPACK(zungqr, (const lapack_int *m, const lapack_int *n, const 
                                 const lapack_int *lda, const lapack_complex *tau, lapack_complex *work,
                                 const lapack_int *lwork, lapack_int *info))
 
+PEIGEN_DECLARE_ZLAPACK(zgees, (const char *jobvs, const char *sort, void *select, const lapack_int *n,
+                               lapack_complex *a, const lapack_int *lda, lapack_int *sdim, lapack_complex *w,
+                               lapack_complex *vs, const lapack_int *ldvs, lapack_complex *work,
+                               const lapack_int *lwork, double *rwork, lapack_int *bwork, lapack_int *info,
+                               fortran_strlen jobvs_len, fortran_strlen sort_len))
+
+PEIGEN_DECLARE_ZLAPACK(ztrsen, (const char *job, const char *compq, const lapack_int *select, const lapack_int *n,
+                                lapack_complex *t, const lapack_int *ldt, lapack_complex *q, const lapack_int *ldq,
+                                lapack_complex *w, lapack_int *m, double *s, double *sep, lapack_complex *work,
+                                const lapack_int *lwork, lapack_int *info, fortran_strlen job_len,
+                                fortran_strlen compq_len))
+
+PEIGEN_DECLARE_ZLAPACK(zgehrd, (const lapack_int *n, const lapack_int *ilo, const lapack_int *ihi, lapack_complex *a,
+                                const lapack_int *lda, lapack_complex *tau, lapack_complex *work,
+                                const lapack_int *lwork, lapack_int *info))
+
+PEIGEN_DECLARE_ZLAPACK(zunghr, (const lapack_int *n, const lapack_int *ilo, const lapack_int *ihi, lapack_complex *a,
+                                const lapack_int *lda, const lapack_complex *tau, lapack_complex *work,
+                                const lapack_int *lwork, lapack_int *info))
+
+PEIGEN_DECLARE_ZLAPACK(zhegvd, (const lapack_int *itype, const char *jobz, const char *uplo, const lapack_int *n,
+                                lapack_complex *a, const lapack_int *lda, lapack_complex *b, const lapack_int *ldb,
+                                double *w, lapack_complex *work, const lapack_int *lwork, double *rwork,
+                                const lapack_int *lrwork, lapack_int *iwork, const lapack_int *liwork,
+                                lapack_int *info, fortran_strlen jobz_len, fortran_strlen uplo_len))
+
 #if defined(__APPLE__) && defined(PEIGEN_ACCELERATE_LAPACK)
 // Only the new symbol: Eigen's BLAS bindings (EIGEN_USE_BLAS) already declare the classic zgemm_
 // with their own prototype. Used for complex matmul when present.
@@ -153,4 +203,10 @@ extern "C" void dgelsd_newlapack(const lapack_int *m, const lapack_int *n, const
                                  const double *rcond, lapack_int *rank, double *work, const lapack_int *lwork,
                                  lapack_int *iwork, lapack_int *info) __asm("_dgelsd$NEWLAPACK")
     __attribute__((weak_import));
+// dgees is about 20% faster in the new LAPACK at n >= 200 (and the same at n = 50).
+extern "C" void dgees_newlapack(const char *jobvs, const char *sort, void *select, const lapack_int *n, double *a,
+                                const lapack_int *lda, lapack_int *sdim, double *wr, double *wi, double *vs,
+                                const lapack_int *ldvs, double *work, const lapack_int *lwork, lapack_int *bwork,
+                                lapack_int *info, fortran_strlen jobvs_len, fortran_strlen sort_len)
+    __asm("_dgees$NEWLAPACK") __attribute__((weak_import));
 #endif

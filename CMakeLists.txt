@@ -17,7 +17,8 @@ endif()
 find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(pybind11 CONFIG REQUIRED)
 
-python_add_library(_core_module MODULE WITH_SOABI src/bindings/module.cpp src/bindings/dense.cpp)
+python_add_library(_core_module MODULE WITH_SOABI src/bindings/module.cpp src/bindings/dense.cpp
+                  src/bindings/matfuncs.cpp)
 target_link_libraries(_core_module PRIVATE pybind11::headers)
 target_include_directories(_core_module PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/eigen)
 # PROJECT_VERSION is numeric only (2.3.0rc1 becomes 2.3.0); the full PEP 440 version is what

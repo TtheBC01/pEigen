@@ -6,6 +6,7 @@ float64 and complex64 to complex128.
 
 from __future__ import annotations
 
+import inspect
 from typing import NamedTuple
 
 import numpy as np
@@ -99,16 +100,31 @@ def svd_compute(a, *, full_matrices: bool = False, method: str = "auto") -> floa
     return _core.svd_compute(_as_2d_for_factorization(a), full_matrices, method)
 
 
-def eigh(a, *, lower: bool = True, eigenvectors: bool = True, method: str = "auto"):
+def eigh(a, b=None, *, lower: bool = True, eigenvectors: bool = True, type: int = 1, method: str = "auto"):
     """Eigenvalues (ascending, always real) and eigenvectors of a symmetric or Hermitian matrix.
 
-    Reads the lower triangle (``lower=True``) or the upper one.
+    Reads the lower triangle (``lower=True``) or the upper one. Returns ``(w, v)``, or ``w`` with
+    ``eigenvectors=False``.
+
+    With ``b`` (symmetric or Hermitian positive definite), solves the generalized problem, as
+    ``scipy.linalg.eigh(a, b)``: ``type=1`` is ``a @ v = b @ v * w``, ``type=2`` is
+    ``a @ b @ v = v * w`` and ``type=3`` is ``b @ a @ v = v * w``. The eigenvectors are normalized so
+    that ``v.conj().T @ b @ v`` is the identity (types 1 and 2) or ``v.conj().T @ inv(b) @ v`` is
+    (type 3). Raises ``numpy.linalg.LinAlgError`` if ``b`` is not positive definite. LAPACK
+    ``dsygvd`` / ``zhegvd`` (or Eigen's ``GeneralizedSelfAdjointEigenSolver``).
     """
-    return _core.eigh(_as_2d_for_factorization(a), lower, eigenvectors, method)
+    if b is None:
+        return _core.eigh(_as_2d_for_factorization(a), lower, eigenvectors, method)
+    if isinstance(type, bool) or type not in (1, 2, 3):
+        raise ValueError("type must be 1, 2 or 3")
+    lhs, rhs = to_complex(_as_2d_for_factorization(a), _as_2d_for_factorization(b))
+    return _core.eigh_generalized(lhs, rhs, lower, eigenvectors, int(type), method)
 
 
-def eighvals(a, *, lower: bool = True, method: str = "auto"):
-    """Compute eigenvalues of a symmetric/hermitian matrix."""
+def eighvals(a, b=None, *, lower: bool = True, type: int = 1, method: str = "auto"):
+    """Eigenvalues of a symmetric/hermitian matrix (or of a generalized problem, see ``eigh``)."""
+    if b is not None:
+        return eigh(a, b, lower=lower, eigenvectors=False, type=type, method=method)
     # Staging to column-major is handled once in the extension.
     return _core.eigh(_as_2d(a), lower, False, method)
 
@@ -135,9 +151,9 @@ def norm(a, ord=None, axis=None, keepdims: bool = False):
     return np.linalg.norm(arr, ord=ord, axis=axis, keepdims=keepdims)
 
 
-def eigvalsh(a, *, lower: bool = True, method: str = "auto"):
+def eigvalsh(a, b=None, *, lower: bool = True, type: int = 1, method: str = "auto"):
     """Eigenvalues of a symmetric matrix, ascending (alias of ``eighvals``, named as in NumPy)."""
-    return eighvals(a, lower=lower, method=method)
+    return eighvals(a, b, lower=lower, type=type, method=method)
 
 
 def cholesky(a, *, upper: bool = False, method: str = "auto"):
@@ -261,3 +277,169 @@ def eig(a, *, method: str = "auto"):
 def eigvals(a, *, method: str = "auto"):
     """Eigenvalues of a general square matrix, as ``numpy.linalg.eigvals``: always complex."""
     return _core.eig(_as_2d(a), False, method).astype(np.complex128, copy=False)
+
+
+# --------------------------------------------------------------------------------------------
+# Schur and Hessenberg forms
+# --------------------------------------------------------------------------------------------
+
+_SCHUR_SORTS = {
+    "lhp": lambda w: w.real < 0.0,
+    "rhp": lambda w: w.real >= 0.0,
+    "iuc": lambda w: np.abs(w) <= 1.0,
+    "ouc": lambda w: np.abs(w) > 1.0,
+}
+
+
+def _required_positional_args(fn) -> int:
+    """How many positional arguments ``fn`` needs: a ufunc's ``nin``, else the positional parameters
+    without defaults (``lambda w, thr=1.0: ...`` takes one), or 2 for ``*args``."""
+    if isinstance(fn, np.ufunc):
+        return fn.nin
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return 1
+    if any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params):
+        return 2
+    kinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    return sum(1 for p in params if p.kind in kinds and p.default is inspect.Parameter.empty)
+
+
+def schur(a, output: str = "real", *, sort=None, method: str = "auto"):
+    """Schur decomposition ``a = z @ t @ z.conj().T``, as ``scipy.linalg.schur``.
+
+    ``z`` is unitary. ``t`` is upper triangular (``output='complex'``, or complex ``a``) or, for
+    real ``a`` with ``output='real'``, upper quasi-triangular: complex conjugate eigenvalue pairs
+    are 2x2 diagonal blocks. Returns ``(t, z)``.
+
+    ``sort`` moves the selected eigenvalues to the top left and then returns ``(t, z, sdim)``, with
+    ``sdim`` the number selected: ``'lhp'`` (real part < 0), ``'rhp'`` (real part >= 0), ``'iuc'``
+    (``|w| <= 1``), ``'ouc'`` (``|w| > 1``), or a callable returning a bool. For real output the
+    callable is called as ``sort(re, im)`` if it needs two arguments, else with the complex
+    eigenvalue; a conjugate pair moves together when either is selected. ``output`` may be
+    abbreviated ``'r'`` / ``'c'``, as in SciPy. LAPACK ``gees`` (sorting with ``trsen``, which needs
+    LAPACK); ``method='eigen'`` uses Eigen's ``RealSchur`` / ``ComplexSchur``.
+    """
+    output = {"r": "real", "c": "complex"}.get(output, output)
+    if output not in ("real", "complex"):
+        raise ValueError("output must be 'real' or 'complex'")
+    if sort is not None:
+        if not callable(sort) and not (isinstance(sort, str) and sort in _SCHUR_SORTS):
+            raise ValueError("sort must be None, a callable, or one of 'lhp', 'rhp', 'iuc', 'ouc'")
+        if method == "eigen":
+            raise ValueError("schur sort requires method='lapack' (or 'auto')")
+    arr = _as_2d_for_factorization(a)
+    if output == "complex" and not np.iscomplexobj(arr):
+        arr = arr.astype(np.complex128, order="F")
+    t, z, w = _core.schur(arr, method)
+    if sort is None:
+        return t, z
+    real = not np.iscomplexobj(t)
+    if isinstance(sort, str):
+        select = _SCHUR_SORTS[sort](w)
+    elif real and _required_positional_args(sort) >= 2:
+        select = [bool(sort(x.real, x.imag)) for x in w]
+    else:
+        select = [bool(sort(x)) for x in w]
+    select = np.asarray(select, dtype=np.int32).reshape(-1)
+    return _core.schur_reorder(t, z, select)
+
+
+def hessenberg(a, calc_q: bool = False, *, method: str = "auto"):
+    """Hessenberg form ``a = q @ h @ q.conj().T``, as ``scipy.linalg.hessenberg``.
+
+    ``h`` is zero below the first subdiagonal and ``q`` is unitary. Returns ``h``, or ``(h, q)`` with
+    ``calc_q=True``. LAPACK ``gehrd`` / ``orghr`` (``unghr``), or Eigen's
+    ``HessenbergDecomposition``.
+    """
+    return _core.hessenberg(_as_2d_for_factorization(a), bool(calc_q), method)
+
+
+# --------------------------------------------------------------------------------------------
+# Matrix functions
+# --------------------------------------------------------------------------------------------
+
+
+def expm(a, *, method: str = "auto"):
+    """Matrix exponential, as ``scipy.linalg.expm``.
+
+    Eigen's scaling-and-squaring Pade approximant (Higham 2005), with the solve done by LAPACK; the
+    result is real for real ``a``. ``method='eigen'`` runs Eigen's ``MatrixBase::exp()`` throughout.
+    """
+    return _core.expm(_as_2d_for_factorization(a), method)
+
+
+def sqrtm(a, *, method: str = "auto"):
+    """Principal matrix square root ``x`` with ``x @ x == a``, as ``scipy.linalg.sqrtm``.
+
+    Real ``a`` gives a real result unless it has a negative real eigenvalue, then a complex one.
+    Raises ``numpy.linalg.LinAlgError`` for an exactly singular matrix that has no square root (such
+    as ``[[0, 1], [0, 0]]``); a nearly singular one gives a large, inaccurate result. From the Schur form, with Eigen's quasi-triangular square root for real
+    ``a``.
+    """
+    return _core.sqrtm(_as_2d_for_factorization(a), method)
+
+
+def logm(a, *, method: str = "auto"):
+    """Principal matrix logarithm, the inverse of ``expm``, as ``scipy.linalg.logm``.
+
+    Real ``a`` gives a real result unless it has a negative real eigenvalue, then a complex one.
+    Raises ``numpy.linalg.LinAlgError`` for an exactly singular matrix, which has no logarithm (SciPy
+    warns and returns an approximation instead); a nearly singular one gives large entries. Eigen's inverse scaling and squaring algorithm on the Schur
+    form.
+    """
+    return _core.logm(_as_2d_for_factorization(a), method)
+
+
+def fractional_matrix_power(a, t, *, method: str = "auto"):
+    """Principal power ``a ** t`` for a real exponent ``t``, as ``scipy.linalg.fractional_matrix_power``.
+
+    An integer ``t`` multiplies powers of ``a`` (of its inverse for ``t < 0``; LinAlgError if ``a``
+    is singular). Otherwise Eigen's Schur-Pade algorithm; real ``a`` then gives a real result unless
+    it has a negative real eigenvalue.
+    """
+    if isinstance(t, (str, bytes)) or np.ndim(t) != 0 or np.iscomplexobj(t):
+        raise TypeError("the exponent must be a real number")
+    return _core.fractional_matrix_power(_as_2d_for_factorization(a), float(t), method)
+
+
+def _as_square(a, routine: str) -> np.ndarray:
+    arr = _as_2d_for_factorization(a)
+    if arr.shape[0] != arr.shape[1]:
+        raise ValueError(f"{routine} requires a square matrix")
+    return arr
+
+
+def _expm_pair(a, method, routine):
+    """``(a, expm(1j a))``: all cosm and sinm need for real ``a``; complex ``a`` also needs expm(-1j a)."""
+    arr = _as_square(a, routine)
+    return arr, _core.expm(np.asfortranarray(1j * arr), method)
+
+
+def cosm(a, *, method: str = "auto"):
+    """Matrix cosine, as ``scipy.linalg.cosm``: ``Re expm(1j a)`` for real ``a``."""
+    arr, e = _expm_pair(a, method, "cosm")
+    if not np.iscomplexobj(arr):
+        return np.ascontiguousarray(e.real)
+    return 0.5 * (e + _core.expm(np.asfortranarray(-1j * arr), method))
+
+
+def sinm(a, *, method: str = "auto"):
+    """Matrix sine, as ``scipy.linalg.sinm``: ``Im expm(1j a)`` for real ``a``."""
+    arr, e = _expm_pair(a, method, "sinm")
+    if not np.iscomplexobj(arr):
+        return np.ascontiguousarray(e.imag)
+    return -0.5j * (e - _core.expm(np.asfortranarray(-1j * arr), method))
+
+
+def coshm(a, *, method: str = "auto"):
+    """Matrix hyperbolic cosine ``(expm(a) + expm(-a)) / 2``, as ``scipy.linalg.coshm``."""
+    arr = _as_square(a, "coshm")
+    return 0.5 * (_core.expm(arr, method) + _core.expm(np.asfortranarray(-arr), method))
+
+
+def sinhm(a, *, method: str = "auto"):
+    """Matrix hyperbolic sine ``(expm(a) - expm(-a)) / 2``, as ``scipy.linalg.sinhm``."""
+    arr = _as_square(a, "sinhm")
+    return 0.5 * (_core.expm(arr, method) - _core.expm(np.asfortranarray(-arr), method))

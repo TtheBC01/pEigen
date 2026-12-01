@@ -13,6 +13,7 @@ pEigen is a lightweight Python package that exposes Eigen-powered dense and spar
 - Iterative sparse solvers for every matrix class: CG (SPD), MINRES (symmetric indefinite), GMRES and BiCGSTAB (nonsymmetric), each checked against the true residual
 - Sparse symmetric eigensolver (`peigen.sparse.eigsh`): thick-restart Lanczos with shift-invert and generalized (`M`) problems, a drop-in for `scipy.sparse.linalg.eigsh`
 - Dense `cholesky`, `lu`, `det`/`slogdet`, `inv`, `lstsq`, `pinv` and `eig` with NumPy/SciPy signatures
+- Dense matrix functions (`expm`, `sqrtm`, `logm`, `fractional_matrix_power`, `cosm`/`sinm`/`coshm`/`sinhm`), `schur` and `hessenberg`, and the generalized symmetric eigenproblem `eigh(a, b)`, as in `scipy.linalg`
 - Prebuilt wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS) and macOS (arm64, x86_64; Accelerate)
 
 ## Installation
@@ -80,8 +81,8 @@ pandas `DataFrame` and `Series` objects are accepted wherever an array is, and r
 - `solve(a, b, assume_a="gen", method="auto")`
 - `qr(a, mode="reduced")`
 - `svd(a, full_matrices=False, method="auto")`
-- `eigh(a, lower=True, eigenvectors=True, method="auto")`
-- `eighvals(a, lower=True, method="auto")`, also as `eigvalsh`
+- `eigh(a, b=None, lower=True, eigenvectors=True, type=1, method="auto")`
+- `eighvals(a, b=None, lower=True, type=1, method="auto")`, also as `eigvalsh`
 - `norm(a, ord=None, axis=None, keepdims=False)`
 - `cholesky(a, upper=False, method="auto")`
 - `lu(a, permute_l=False, p_indices=False, method="auto")`
@@ -90,6 +91,8 @@ pandas `DataFrame` and `Series` objects are accepted wherever an array is, and r
 - `lstsq(a, b, rcond=None, method="auto")`
 - `pinv(a, rcond=None, hermitian=False)`
 - `eig(a, method="auto")`, `eigvals(a, method="auto")`
+- `schur(a, output="real", sort=None, method="auto")`, `hessenberg(a, calc_q=False, method="auto")`
+- `expm(a)`, `sqrtm(a)`, `logm(a)`, `fractional_matrix_power(a, t)`, `cosm(a)`, `sinm(a)`, `coshm(a)`, `sinhm(a)` (each with `method="auto"`)
 
 #### Linear solve (`solve`)
 
@@ -164,6 +167,13 @@ w, V = linalg.eigh(A, method="eigen")    # Eigen SelfAdjointEigenSolver
 
 `eighvals(a, ...)` is a convenience wrapper equivalent to `eigh(a, eigenvectors=False, ...)`.
 
+With a second matrix `b` (symmetric or Hermitian positive definite), `eigh(a, b)` solves the generalized problem as `scipy.linalg.eigh(a, b)` does: `type=1` is `a @ v = b @ v * w`, `type=2` is `a @ b @ v = v * w` and `type=3` is `b @ a @ v = v * w`. The eigenvectors are `b`-orthonormal (`v.conj().T @ b @ v` is the identity; `inv(b)` in place of `b` for type 3), and a `b` that is not positive definite raises `LinAlgError`. LAPACK `dsygvd` / `zhegvd`, or Eigen's `GeneralizedSelfAdjointEigenSolver`; on par with SciPy (0.99–1.09× at n = 50–500, real and complex).
+
+```python
+w, V = linalg.eigh(K, M)          # stiffness K, mass M: K @ V = M @ V * w
+w = linalg.eigvalsh(K, M)
+```
+
 **Note:** Input matrices are treated as symmetric; only the selected triangle (`lower` or upper) is referenced, consistent with NumPy and LAPACK.
 
 #### Cholesky, LU, determinants and inverse
@@ -194,7 +204,7 @@ ch = decomp.Cholesky(S)               # dpotrf; ch.solve(B), ch.logdet(), ch.L, 
 
 `lstsq(a, b, rcond=None)` returns `(x, residuals, rank, s)` exactly as `numpy.linalg.lstsq`: the minimum-norm solution from the SVD (LAPACK `dgelsd`, or Eigen's `BDCSVD`), with singular values `<= rcond * max(s)` treated as zero (default `eps * max(m, n)`). `residuals` holds the squared residual norm of each column of `b` when `a` has full column rank and `m > n`, and is empty otherwise. `pinv(a, rcond=None, hermitian=False)` matches `numpy.linalg.pinv` (default `rcond=1e-15`).
 
-On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (macOS 13.3+), which NumPy also uses and which is about 20% faster than the classic one. For the other real routines the classic interface is as fast or faster (the newer `dgeev` is about 35% slower), so pEigen keeps it there. For complex input it is the other way round: the classic `z*` routines are 1.5–3.5× slower, so pEigen calls the newer ones (and the newer `zgemm` for `matmul`), except `zgeev`, where the classic one is about 20% faster. On a macOS without the newer interface, pEigen falls back to the classic one.
+On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (macOS 13.3+), which NumPy also uses and which is about 20% faster than the classic one. So is the newer `dgees` (`schur` and the matrix functions), by about 20% at n ≥ 200. For the other real routines the classic interface is as fast or faster (the newer `dgeev` is about 35% slower), so pEigen keeps it there. For complex input it is the other way round: the classic `z*` routines are 1.5–3.5× slower, so pEigen calls the newer ones (and the newer `zgemm` for `matmul` and the matrix functions), except `zgeev` and `zgees`, where the classic ones are faster (`zgeev` by about 20%, `zgees` by 1.3–2.2×). On a macOS without the newer interface, pEigen falls back to the classic one.
 
 #### General eigenproblem (`eig`)
 
@@ -212,6 +222,50 @@ On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (m
 | `eigvals` | 0.9× | 1.3× | 1.3× | — |
 
 `lstsq` is on par with NumPy (both run the same `dgelsd`), and `pinv` is 0.9–1.1× (it is bounded by `svd`).
+
+#### Schur and Hessenberg forms (`schur`, `hessenberg`)
+
+`schur(a, output="real", sort=None)` returns `(t, z)` with `a = z @ t @ z.conj().T`, as `scipy.linalg.schur`: `t` is upper triangular for complex input or `output="complex"`, and upper quasi-triangular (2x2 diagonal blocks for complex conjugate eigenvalue pairs) for real input. `sort` (`"lhp"`, `"rhp"`, `"iuc"`, `"ouc"` or a callable) moves the selected eigenvalues to the top left and adds `sdim`, their number, to the result; a callable gets `(re, im)` for real output when it takes two arguments, else the complex eigenvalue. Sorting needs LAPACK (`trsen`). `hessenberg(a, calc_q=False)` returns `h`, or `(h, q)`, with `a = q @ h @ q.conj().T` and `h` zero below the subdiagonal. LAPACK `gees` and `gehrd`/`orghr` (`unghr`), or Eigen's `RealSchur`/`ComplexSchur` and `HessenbergDecomposition`; real `schur` and both `hessenberg`s are on par with SciPy, which calls the same LAPACK routines, and complex `schur` is 1.0–2.9× faster (n = 50–500), as pEigen calls Accelerate's classic `zgees` (see below).
+
+```python
+T, Z = linalg.schur(A)                       # real Schur form
+T, Z, sdim = linalg.schur(A, sort="lhp")     # stable eigenvalues first: Z[:, :sdim] spans their invariant subspace
+H, Q = linalg.hessenberg(A, calc_q=True)
+```
+
+#### Matrix functions (`expm`, `sqrtm`, `logm`, `fractional_matrix_power`, ...)
+
+These follow `scipy.linalg` and run Eigen's algorithms (its `MatrixFunctions` module), on real or complex input:
+
+| Function | Algorithm | Notes |
+|----------|-----------|-------|
+| `expm(a)` | Scaling and squaring with a degree 3–13 Padé approximant (Higham 2005, as Eigen's `exp()`); LAPACK solve | Real for real `a`. |
+| `sqrtm(a)` | Schur form, then Eigen's (quasi-)triangular square root | `LinAlgError` for an exactly singular matrix without a square root, e.g. `[[0, 1], [0, 0]]` (SciPy returns `inf`). |
+| `logm(a)` | Schur form, then Eigen's inverse scaling and squaring | `LinAlgError` for an exactly singular matrix (SciPy warns and returns an approximation). |
+| `fractional_matrix_power(a, t)` | Integer `t`: repeated squaring (of `inv(a)` for `t < 0`). Otherwise Schur form and Eigen's Schur–Padé algorithm | A singular `a` works when its zero eigenvalues are semisimple, and raises `LinAlgError` otherwise (SciPy returns zeros for `[[0, 1], [0, 0]] ** 0.5`). |
+| `cosm`, `sinm`, `coshm`, `sinhm` | From `expm`, as SciPy: `cosm(a) = Re expm(1j a)` for real `a` | |
+
+For real `a`, `sqrtm`, `logm` and non-integer powers return a real array unless `a` has a negative real eigenvalue, where the principal value is complex; the real Schur form decides this exactly. SciPy's `logm` and `fractional_matrix_power` decide from the size of the result's imaginary part, so they can return a complex array with a small spurious imaginary part where the result is real (with an eigenvalue pair close to the negative real axis, for example). A singular matrix is detected only when its Schur form has an exactly zero eigenvalue; a nearly singular one gives large, inaccurate entries, as in SciPy. The Schur form comes from LAPACK `gees` (2.2–2.8× faster than Eigen's `RealSchur`/`ComplexSchur` at n = 500); `method="eigen"` uses Eigen's, and Eigen's own `exp()`. Inputs with infs or NaNs raise `LinAlgError`. Unlike SciPy, these functions, `schur`, `hessenberg` and `eigh(a, b)` take one 2D matrix (no stacked `(..., n, n)` input) and compute in `float64`/`complex128`; SciPy's LAPACK tuning arguments (`lwork`, `overwrite_a`, `check_finite`) and `eigh`'s `eigvals_only`, `subset_by_index`, `subset_by_value` and `driver` are not supported, and `schur`'s `sort` is keyword-only.
+
+```python
+E = linalg.expm(A)
+X = linalg.sqrtm(A)                          # X @ X == A
+L = linalg.logm(A)                           # expm(L) == A
+P = linalg.fractional_matrix_power(A, 0.3)
+```
+
+**Performance** relative to SciPy 1.18, `method="auto"`, Apple M1 Pro, median of 5 runs (`python benchmarks/bench_dense.py --matfuncs`); real / complex input:
+
+| Routine | 50 | 200 | 500 |
+|---------|----|-----|-----|
+| `expm` | 1.2× / 1.2× | 1.2× / 1.2× | 1.1× / 1.1× |
+| `sqrtm` | 1.2× / 2.6× | 1.1× / 1.1× | 1.0× / 1.4× |
+| `logm` | 2.5× / 3.0× | 1.3× / 1.2× | 0.91× / 1.2× |
+| `fractional_matrix_power` | 2.3× / 2.5× | 1.1× / 1.2× | 0.79× / 1.2× |
+| `cosm` | 1.3× / 1.2× | 1.2× / 1.2× | 1.0× / 1.1× |
+| `schur` | 1.0× / 2.9× | 1.0× / 1.0× | 1.0× / 1.4× |
+
+Above n ≈ 200 most of the time is the Schur form: faster for complex input (Accelerate's classic `zgees`), on par for real input; at n = 500 real `logm` and `fractional_matrix_power` are slower (0.91× and 0.79×), the time going to Eigen's triangular logarithm and power kernels.
 
 #### Matrix norm (`norm`)
 
