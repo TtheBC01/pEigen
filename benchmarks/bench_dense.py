@@ -307,10 +307,78 @@ def run_factorizations(rng: np.random.Generator | None = None):
     print_compare_section("Pseudo-inverse (numpy.linalg.pinv)", rows, ref_label="numpy")
 
 
+MATFUNC_SIZES = [50, 200, 500]
+
+
+def _nonnormal(rng: np.random.Generator, n: int, kind: str, shift: float = 0.0) -> np.ndarray:
+    a = rng.standard_normal((n, n))
+    if kind == "complex":
+        a = (a + 1j * rng.standard_normal((n, n))) / np.sqrt(2)
+    return a / np.sqrt(n) + shift * np.eye(n)
+
+
+def _definite_pair(rng: np.random.Generator, n: int, kind: str):
+    def hpd():
+        a = rng.standard_normal((n, n))
+        if kind == "complex":
+            a = a + 1j * rng.standard_normal((n, n))
+        return a @ a.conj().T / n + np.eye(n)
+
+    return hpd(), hpd()
+
+
+def run_matfuncs(rng: np.random.Generator | None = None):
+    """Matrix functions, Schur and Hessenberg forms and eigh(a, b) against SciPy (method="auto").
+
+    sqrtm, logm and fractional_matrix_power get a nonnormal matrix with eigenvalues around 3, so their
+    results are real for real input; the others a random one.
+    """
+    rng = np.random.default_rng(654) if rng is None else rng
+    try:
+        import scipy.linalg as sla
+    except ImportError:  # pragma: no cover
+        print("scipy not installed; skipping the matrix function benchmarks")
+        return
+
+    sections = [
+        ("expm", "Matrix exponential (scipy.linalg.expm)", 0.0, sla.expm, linalg.expm),
+        ("sqrtm", "Matrix square root (scipy.linalg.sqrtm)", 3.0, sla.sqrtm, linalg.sqrtm),
+        ("logm", "Matrix logarithm (scipy.linalg.logm)", 3.0, sla.logm, linalg.logm),
+        ("fmp", "Fractional power, t = 0.3 (scipy.linalg.fractional_matrix_power)", 3.0,
+         lambda x: sla.fractional_matrix_power(x, 0.3), lambda x: linalg.fractional_matrix_power(x, 0.3)),
+        ("cosm", "Matrix cosine (scipy.linalg.cosm)", 0.0, sla.cosm, linalg.cosm),
+        ("schur", "Schur form (scipy.linalg.schur)", 0.0, sla.schur, linalg.schur),
+        ("hessenberg", "Hessenberg form with q (scipy.linalg.hessenberg)", 0.0,
+         lambda x: sla.hessenberg(x, calc_q=True), lambda x: linalg.hessenberg(x, calc_q=True)),
+    ]
+    for op, title, shift, ref, ours in sections:
+        rows: list[list[str]] = []
+        for kind in ("real", "complex"):
+            for n in MATFUNC_SIZES:
+                a = _nonnormal(rng, n, kind, shift)
+                ref_p50, _ = _timed(ref, a, warmup=1, runs=5)
+                pg_p50, _ = _timed(ours, a, warmup=1, runs=5)
+                rows.append(compare_row(f"{op}[{kind}]", f"{n}x{n}", ref_p50, pg_p50))
+        print_compare_section(title, rows, ref_label="scipy")
+
+    rows = []
+    for kind in ("real", "complex"):
+        for n in MATFUNC_SIZES:
+            a, b = _definite_pair(rng, n, kind)
+            ref_p50, _ = _timed(sla.eigh, a, b, warmup=1, runs=5)
+            pg_p50, _ = _timed(linalg.eigh, a, b, warmup=1, runs=5)
+            rows.append(compare_row(f"eigh(a, b)[{kind}]", f"{n}x{n}", ref_p50, pg_p50))
+    print_compare_section("Generalized symmetric eigenproblem (scipy.linalg.eigh(a, b))", rows, ref_label="scipy")
+
+
 if __name__ == "__main__":
-    # `python bench_dense.py --factorizations` runs only the cholesky/lu/det/inv/lstsq/pinv/eig sections.
+    # `python bench_dense.py --factorizations` runs only the cholesky/lu/det/inv/lstsq/pinv/eig sections,
+    # `--matfuncs` only the matrix function, Schur, Hessenberg and eigh(a, b) ones.
     if "--factorizations" in sys.argv[1:]:
         run_factorizations()
+    elif "--matfuncs" in sys.argv[1:]:
+        run_matfuncs()
     else:
         run()
         run_factorizations()
+        run_matfuncs()

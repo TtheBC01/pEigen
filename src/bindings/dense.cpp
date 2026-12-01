@@ -20,24 +20,9 @@
 #include <Eigen/Dense>
 
 #include "common.h"
-
-#if defined(PEIGEN_LAPACK_ENABLED)
-#include "lapack_decls.h"
-#endif
+#include "dense_common.h"
 
 namespace {
-
-// A numerical failure reported as numpy.linalg.LinAlgError. A C++ exception (translated in
-// register_dense), so it can be thrown while the GIL is released, where Python errors cannot be set.
-struct LinAlgFailure : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-
-// The real or the complex LAPACK routine name, for error messages.
-template <typename T>
-std::string lname(const char *real_name, const char *complex_name) {
-  return is_complex_v<T> ? complex_name : real_name;
-}
 
 // ---------------------------------------------------------------------------------------------
 // Method resolution
@@ -81,34 +66,11 @@ std::string resolve_eigh_method(const std::string &method) {
   throw py::value_error("method must be one of: auto, eigen, lapack");
 }
 
-std::string resolve_lapack_eigen_method(const std::string &method, const char *routine) {
-  if (method == "auto") {
-#if defined(PEIGEN_LAPACK_ENABLED)
-    return "lapack";
-#else
-    return "eigen";
-#endif
-  }
-  if (method == "eigen" || method == "lapack") {
-#if !defined(PEIGEN_LAPACK_ENABLED)
-    if (method == "lapack") {
-      throw py::value_error(std::string("LAPACK ") + routine +
-                            " requested but this build was compiled without LAPACK support");
-    }
-#endif
-    return method;
-  }
-  throw py::value_error("method must be one of: auto, eigen, lapack");
-}
-
 // ---------------------------------------------------------------------------------------------
 // LAPACK wrappers: one overload per scalar type, same arguments, workspace queries handled here.
 // ---------------------------------------------------------------------------------------------
 
 #if defined(PEIGEN_LAPACK_ENABLED)
-
-lapack_int lwork_from(double query) { return std::max<lapack_int>(1, static_cast<lapack_int>(query)); }
-lapack_int lwork_from(cdouble query) { return std::max<lapack_int>(1, static_cast<lapack_int>(query.real())); }
 
 // gesv: solve A X = B in place (B becomes X). Returns info.
 lapack_int lapack_gesv(ColMat<double> &a, ColMat<double> &b) {
@@ -913,6 +875,119 @@ py::object core_eigh(const ArrayIn<T> &a, bool lower, bool eigenvectors, const s
   return vector_to_numpy(factors.w);
 }
 
+// Generalized symmetric-definite eigenproblem, as scipy.linalg.eigh(a, b, type=...): type 1 is
+// a x = w b x, type 2 a b x = w x, type 3 b a x = w x, with b positive definite. Eigenvectors are
+// b-orthonormal (z^H b z = I) for types 1 and 2, and z^H b^-1 z = I for type 3, as LAPACK sygvd.
+#if defined(PEIGEN_LAPACK_ENABLED)
+// sygvd / hegvd: a becomes the eigenvectors (when wanted), b its Cholesky factor. Returns info.
+lapack_int lapack_hegvd(int itype, bool eigenvectors, bool lower, ColMat<double> &a, ColMat<double> &b,
+                        Eigen::VectorXd &w) {
+  const lapack_int it = itype;
+  const char jobz = eigenvectors ? 'V' : 'N';
+  const char uplo = lower ? 'L' : 'U';
+  const lapack_int n = static_cast<lapack_int>(a.rows());
+  const lapack_int lda = static_cast<lapack_int>(a.outerStride());
+  const lapack_int ldb = static_cast<lapack_int>(b.outerStride());
+  lapack_int info = 0;
+  lapack_int lwork = -1;
+  lapack_int liwork = -1;
+  double work_query = 0.0;
+  lapack_int iwork_query = 0;
+  dsygvd_(&it, &jobz, &uplo, &n, a.data(), &lda, b.data(), &ldb, w.data(), &work_query, &lwork, &iwork_query,
+          &liwork, &info, 1, 1);
+  if (info != 0) return info;
+  lwork = lwork_from(work_query);
+  liwork = std::max<lapack_int>(1, iwork_query);
+  std::vector<double> work(static_cast<std::size_t>(lwork));
+  std::vector<lapack_int> iwork(static_cast<std::size_t>(liwork));
+  dsygvd_(&it, &jobz, &uplo, &n, a.data(), &lda, b.data(), &ldb, w.data(), work.data(), &lwork, iwork.data(),
+          &liwork, &info, 1, 1);
+  return info;
+}
+
+lapack_int lapack_hegvd(int itype, bool eigenvectors, bool lower, ColMat<cdouble> &a, ColMat<cdouble> &b,
+                        Eigen::VectorXd &w) {
+  const lapack_int it = itype;
+  const char jobz = eigenvectors ? 'V' : 'N';
+  const char uplo = lower ? 'L' : 'U';
+  const lapack_int n = static_cast<lapack_int>(a.rows());
+  const lapack_int lda = static_cast<lapack_int>(a.outerStride());
+  const lapack_int ldb = static_cast<lapack_int>(b.outerStride());
+  lapack_int info = 0;
+  lapack_int lwork = -1;
+  lapack_int lrwork = -1;
+  lapack_int liwork = -1;
+  cdouble work_query = 0.0;
+  double rwork_query = 0.0;
+  lapack_int iwork_query = 0;
+  PEIGEN_ZLAPACK(zhegvd)(&it, &jobz, &uplo, &n, a.data(), &lda, b.data(), &ldb, w.data(), &work_query, &lwork,
+                         &rwork_query, &lrwork, &iwork_query, &liwork, &info, 1, 1);
+  if (info != 0) return info;
+  lwork = lwork_from(work_query);
+  lrwork = lwork_from(rwork_query);
+  liwork = std::max<lapack_int>(1, iwork_query);
+  std::vector<cdouble> work(static_cast<std::size_t>(lwork));
+  std::vector<double> rwork(static_cast<std::size_t>(lrwork));
+  std::vector<lapack_int> iwork(static_cast<std::size_t>(liwork));
+  PEIGEN_ZLAPACK(zhegvd)(&it, &jobz, &uplo, &n, a.data(), &lda, b.data(), &ldb, w.data(), work.data(), &lwork,
+                         rwork.data(), &lrwork, iwork.data(), &liwork, &info, 1, 1);
+  return info;
+}
+#endif
+
+template <typename T>
+py::object core_eigh_generalized(const ArrayIn<T> &a, const ArrayIn<T> &b, bool lower, bool eigenvectors, int type,
+                                 const std::string &method) {
+  ColMat<T> ma = dense_col_for_factorization(a, "a");
+  ColMat<T> mb = dense_col_for_factorization(b, "b");
+  if (ma.rows() != ma.cols() || mb.rows() != mb.cols()) throw py::value_error("eigh requires square matrices");
+  if (ma.rows() != mb.rows()) throw py::value_error("a and b must have the same shape");
+  if (type < 1 || type > 3) throw py::value_error("type must be 1, 2 or 3");
+  const std::string resolved = resolve_eigh_method(method);
+  if (!ma.allFinite() || !mb.allFinite()) raise_linalg_error("a and b must not contain infs or NaNs");
+  const Eigen::Index n = ma.rows();
+  EighFactors<T> out;
+  out.w = Eigen::VectorXd::Zero(n);
+  if (n > 0) {
+    py::gil_scoped_release release;
+    if (resolved == "lapack") {
+#if defined(PEIGEN_LAPACK_ENABLED)
+      const lapack_int info = lapack_hegvd(type, eigenvectors, lower, ma, mb, out.w);
+      if (info > n) {
+        throw LinAlgFailure("the leading minor of order " + std::to_string(info - n) +
+                            " of b is not positive definite");
+      }
+      if (info > 0) throw LinAlgFailure("eigenvalues did not converge");
+      if (info < 0) {
+        throw std::runtime_error("LAPACK " + lname<T>("dsygvd", "zhegvd") + " failed with info=" + std::to_string(info));
+      }
+      if (eigenvectors) out.v = std::move(ma);
+#endif
+    } else {
+      // Eigen reads the lower triangles; mirror the upper ones down for lower = false. Imaginary
+      // parts on the diagonals are ignored, as LAPACK does.
+      if (!lower) {
+        ma = ColMat<T>(ma.template selfadjointView<Eigen::Upper>());
+        mb = ColMat<T>(mb.template selfadjointView<Eigen::Upper>());
+      }
+      if constexpr (is_complex_v<T>) mb.diagonal() = mb.diagonal().real().template cast<T>();
+      const int kind = type == 1 ? Eigen::Ax_lBx : type == 2 ? Eigen::ABx_lx : Eigen::BAx_lx;
+      const int options = (eigenvectors ? Eigen::ComputeEigenvectors : Eigen::EigenvaluesOnly) | kind;
+      Eigen::GeneralizedSelfAdjointEigenSolver<ColMat<T>> solver(ma, mb, options);
+      if (solver.info() != Eigen::Success) {
+        if (Eigen::LLT<ColMat<T>>(mb).info() != Eigen::Success) throw LinAlgFailure("b is not positive definite");
+        throw LinAlgFailure("eigenvalues did not converge");
+      }
+      out.w = solver.eigenvalues();
+      if (eigenvectors) out.v = solver.eigenvectors();
+    }
+  } else if (eigenvectors) {
+    out.v.resize(0, 0);
+  }
+  if (eigenvectors) return py::make_tuple(vector_to_numpy(out.w), assign_to_output(out.v));
+  return vector_to_numpy(out.w);
+}
+
 template <typename T>
 double core_eigh_compute(const ArrayIn<T> &a, bool lower, const std::string &method) {
   ColMat<T> m = dense_col_for_factorization(a, "a");
@@ -925,20 +1000,6 @@ double core_eigh_compute(const ArrayIn<T> &a, bool lower, const std::string &met
 // ---------------------------------------------------------------------------------------------
 // Dense factorizations: Cholesky, LU, determinants, inverse, least squares, general eigenproblem
 // ---------------------------------------------------------------------------------------------
-
-template <typename T>
-void require_square(const ColMat<T> &m, const char *routine) {
-  if (m.rows() != m.cols()) {
-    throw py::value_error(std::string(routine) + " requires a square matrix");
-  }
-}
-
-template <typename T>
-void require_finite(const ColMat<T> &m, const char *what) {
-  if (!m.allFinite()) {
-    raise_linalg_error(std::string(what) + " must not contain infs or NaNs");
-  }
-}
 
 // Cholesky factor of a symmetric (Hermitian) positive definite matrix: lower L with A = L L^H, read
 // from the lower triangle (upper = false), or upper U with A = U^H U, read from the upper triangle.
@@ -1644,6 +1705,9 @@ void register_dense(py::module_ &m) {
                               py::arg("method") = "auto");
   PEIGEN_DEF_REAL_AND_COMPLEX("eigh", core_eigh, py::arg("a").noconvert(), py::arg("lower") = true,
                               py::arg("eigenvectors") = true, py::arg("method") = "auto");
+  PEIGEN_DEF_REAL_AND_COMPLEX("eigh_generalized", core_eigh_generalized, py::arg("a").noconvert(),
+                              py::arg("b").noconvert(), py::arg("lower") = true, py::arg("eigenvectors") = true,
+                              py::arg("type") = 1, py::arg("method") = "auto");
   PEIGEN_DEF_REAL_AND_COMPLEX("eigh_compute", core_eigh_compute, py::arg("a").noconvert(), py::arg("lower") = true,
                               py::arg("method") = "auto");
   m.def("norm", &core_norm, py::arg("a").noconvert());

@@ -33,6 +33,7 @@
 
 // Dense routines (dense.cpp).
 void register_dense(py::module_ &m);
+void register_matfuncs(py::module_ &m);
 
 #ifndef PEIGEN_PROJECT_VERSION
 #define PEIGEN_PROJECT_VERSION "unknown"
@@ -2610,6 +2611,7 @@ PYBIND11_MODULE(_core, m) {
   register_sparse_classes<cdouble>(m, "Complex");
 
   register_dense(m);
+  register_matfuncs(m);
 
   m.def("spmm", &core_spmm, py::arg("a"), py::arg("b"));
   m.def("spspmm", &core_spspmm, py::arg("a"), py::arg("b"));
