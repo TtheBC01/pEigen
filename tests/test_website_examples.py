@@ -1,8 +1,10 @@
 """Run every copy-paste example published on the website (website/*.html, code blocks marked
 data-example), so the site can't drift from the API. Skipped when the website folder isn't present
-(e.g. when testing an installed sdist)."""
+(e.g. when testing an installed sdist). A block marked data-requires="pandas" is skipped when that
+module is not installed."""
 
 import html
+import importlib.util
 import pathlib
 import re
 import subprocess
@@ -13,7 +15,9 @@ import pytest
 pytest.importorskip("scipy.sparse")
 
 WEBSITE = pathlib.Path(__file__).resolve().parent.parent / "website"
-BLOCK = re.compile(r'<code class="language-python" data-example>(.*?)</code>', re.S)
+BLOCK = re.compile(
+    r'<code class="language-python" data-example(?: data-requires="([^"]*)")?>(.*?)</code>', re.S
+)
 
 
 def _examples():
@@ -21,8 +25,10 @@ def _examples():
         return []
     found = []
     for page in sorted(WEBSITE.glob("*.html")):
-        for i, block in enumerate(BLOCK.findall(page.read_text(encoding="utf-8"))):
-            found.append(pytest.param(html.unescape(block), id=f"{page.stem}-{i}"))
+        for i, (requires, block) in enumerate(BLOCK.findall(page.read_text(encoding="utf-8"))):
+            missing = [m for m in requires.split() if importlib.util.find_spec(m) is None]
+            marks = [pytest.mark.skip(reason=f"needs {', '.join(missing)}")] if missing else []
+            found.append(pytest.param(html.unescape(block), id=f"{page.stem}-{i}", marks=marks))
     return found
 
 

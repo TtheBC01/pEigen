@@ -249,6 +249,7 @@
       <h2>Conventions</h2>
       <ul>
         <li><strong>Real double precision.</strong> Everything runs in <code>float64</code>. Integer and <code>float32</code> inputs are converted; complex inputs raise <code>TypeError</code> rather than silently dropping the imaginary part.</li>
+        <li><strong>pandas input.</strong> A <code>DataFrame</code> or <code>Series</code> works wherever an array does and is matched by position, not aligned on its index. Results are NumPy arrays, as from <code>numpy.linalg</code>. <code>NaN</code> propagates, as in NumPy; a mixed-dtype frame holding <code>pd.NA</code> raises <code>TypeError</code>.</li>
         <li><strong>Any SciPy sparse format.</strong> <code>*_matrix</code> or <code>*_array</code>, <code>int32</code> or <code>int64</code> indices. Unsorted or duplicate entries are canonicalized on a copy; your matrix is never modified.</li>
         <li><strong>Size limit.</strong> Sparse dimensions and nonzero counts must fit in 32-bit indices; larger matrices raise <code>ValueError</code>.</li>
         <li><strong>Errors.</strong> <code>ValueError</code> for bad shapes or arguments, <code>numpy.linalg.LinAlgError</code> when a Cholesky factorization breaks down, <code>RuntimeError</code> when an iterative solver doesn't converge or a sparse LU fails.</li>

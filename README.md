@@ -72,6 +72,8 @@ x2 = fac.solve(rhs)
 
 All routines operate on real `float64` data. Real inputs of other dtypes (ints, `float32`) are converted to `float64`; complex inputs raise `TypeError` rather than silently discarding the imaginary part.
 
+pandas `DataFrame` and `Series` objects are accepted wherever an array is, and results are NumPy arrays, as with `numpy.linalg` and `scipy.linalg`. Operands are matched by position, not aligned on their index; to keep labels, wrap the result (`pd.Series(linalg.solve(A, b), index=A.columns)`). `NaN` propagates as in NumPy, and a mixed-dtype frame holding `pd.NA` raises `TypeError`, so drop or fill missing values first. pandas is not a dependency.
+
 ### `peigen.linalg`
 
 - `matmul(a, b)`

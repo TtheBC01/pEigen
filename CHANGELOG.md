@@ -5,6 +5,14 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- pandas `DataFrame` and `Series` inputs are now tested across every dense and sparse routine (including the read-only arrays pandas 3 copy-on-write returns from `np.asarray`) and documented, with two new website examples. They already worked; results remain NumPy arrays. pandas is a test dependency only.
+
+### Changed
+
+- Input containing `pd.NA` (a mixed-dtype DataFrame with a nullable column) now raises `TypeError` naming the argument and how to fix it, instead of NumPy's `float() argument must be ... not 'NAType'`.
+
 ## [2.3.0] - 2026-11-30
 
 A sparse symmetric eigensolver, the remaining dense NumPy/SciPy factorizations (Cholesky, LU,

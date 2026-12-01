@@ -103,7 +103,7 @@ def norm(a, ord=None, axis=None, keepdims: bool = False):
     if np.iscomplexobj(arr):
         # Complex norms are well defined; defer to NumPy rather than dropping the imaginary part.
         return np.linalg.norm(arr, ord=ord, axis=axis, keepdims=keepdims)
-    arr = np.asarray(arr, dtype=np.float64)
+    arr = as_real_float64(arr, "a")
     if axis is None and ord is None and arr.ndim == 2:
         if not arr.flags.c_contiguous:
             arr = np.ascontiguousarray(arr)

@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Examples: pEigen</title>
-<meta name="description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient and dense least squares.">
+<meta name="description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares and pandas DataFrames.">
 <link rel="canonical" href="https://peigentux.com/examples.html">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0e1726">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="pEigen">
 <meta property="og:title" content="Examples: pEigen">
-<meta property="og:description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient and dense least squares.">
+<meta property="og:description" content="Copy-paste pEigen examples: Poisson solves, time stepping, GMRF log-likelihoods, KKT systems, sparse LU, conjugate gradient, dense least squares and pandas DataFrames.">
 <meta property="og:url" content="https://peigentux.com/examples.html">
 <meta name="twitter:card" content="summary">
 <link rel="alternate" type="text/plain" title="llms.txt" href="llms.txt">
@@ -39,7 +39,7 @@
 <section class="page-head">
   <div class="wrap">
     <h1>Examples</h1>
-    <p>Complete, runnable programs: copy one into a file and run it. Each needs only <code>pip install "peigentux[sparse]"</code>. Outputs are from macOS on Apple silicon; the last digits can differ on other platforms.</p>
+    <p>Complete, runnable programs: copy one into a file and run it. Each needs only <code>pip install "peigentux[sparse]"</code>, plus pandas for the two pandas examples. Outputs are from macOS on Apple silicon; the last digits can differ on other platforms.</p>
   </div>
 </section>
 
@@ -47,7 +47,7 @@
   <nav class="toc" aria-label="On this page">
     <h2>On this page</h2>
     <ul>
-      <li><a href="#dense">Dense linear algebra</a></li><li><a href="#poisson">Sparse direct solvers</a></li><li><a href="#cg">Iterative solvers</a></li><li><a href="#interop">Interoperability</a></li><li><a href="#check">Check your build</a></li>
+      <li><a href="#dense">Dense linear algebra</a></li><li><a href="#poisson">Sparse direct solvers</a></li><li><a href="#cg">Iterative solvers</a></li><li><a href="#interop">Interoperability</a></li><li><a href="#pandas">pandas</a></li><li><a href="#check">Check your build</a></li>
     </ul>
   </nav>
   <article>
@@ -401,6 +401,69 @@ Y = sparse.spmm(A, B)              # sparse @ dense -&gt; ndarray
 C = sparse.spspmm(A, A.T)          # sparse @ sparse -&gt; scipy.sparse CSC
 print(np.allclose(Y, A @ B), C.format, C.shape)</code></pre></div>
 <div class="output">Output:<pre>True csc (1000, 1000)</pre></div>
+<h3 id="pandas">pandas DataFrames: a labeled regression</h3>
+<p>Every function accepts a pandas <code>DataFrame</code> or <code>Series</code> wherever it takes an array, and returns NumPy arrays, just as <code>numpy.linalg</code> and <code>scipy.linalg</code> do. Numeric columns of any dtype are converted to <code>float64</code>. To get labels back, wrap the result: a solution vector is indexed by the matrix's columns. pandas is not a dependency; these two examples also need <code>pip install pandas</code>.</p>
+<div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example data-requires="pandas">import numpy as np
+import pandas as pd
+from peigen import linalg
+
+rng = np.random.default_rng(7)
+n = 500
+df = pd.DataFrame({
+    &quot;sqft&quot;: rng.uniform(600, 3500, n),
+    &quot;bedrooms&quot;: rng.integers(1, 6, n),                    # integer columns are converted to float64
+    &quot;age&quot;: rng.uniform(0, 80, n),
+})
+df[&quot;price&quot;] = 50 + 0.15 * df.sqft + 12 * df.bedrooms - 0.8 * df.age + rng.normal(0, 20, n)
+
+X = df[[&quot;sqft&quot;, &quot;bedrooms&quot;, &quot;age&quot;]].assign(intercept=1.0)
+coef, *_ = linalg.lstsq(X, df.price)                      # DataFrame and Series in, ndarray out
+coef = pd.Series(coef, index=X.columns)                   # coefficients are indexed by X&#x27;s columns
+print(coef.round(3))
+
+resid = df.price - X @ coef                               # back in pandas, labels and all
+print(f&quot;residual std: {resid.std():.1f}&quot;)</code></pre></div>
+<div class="output">Output:<pre>sqft          0.148
+bedrooms     11.206
+age          -0.809
+intercept    56.110
+dtype: float64
+residual std: 20.9</pre></div>
+<p>Operands are matched by position, not aligned on their index. If a right-hand side may be in a different row order, call <code>b.reindex(A.index)</code> first. Missing values need the same care: <code>NaN</code> propagates into the results, as in NumPy, and a mixed-dtype frame holding <code>pd.NA</code> raises <code>TypeError</code>. Use <code>dropna()</code> or <code>fillna()</code> first.</p>
+<h3 id="pandas-graph">A sparse graph from a pandas edge list</h3>
+<p><code>sparse.from_coo</code> takes DataFrame columns directly, and <code>pd.factorize</code> turns node names into matrix indices. This builds the Laplacian of a resistor network, solves for the node voltages with a sparse Cholesky, and puts the names back.</p>
+<div class="code-block"><span class="lang">python</span><pre><code class="language-python" data-example data-requires="pandas">import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+from peigen import sparse
+
+# A resistor network as an edge list: two nodes and the conductance (1/ohms) between them.
+edges = pd.DataFrame({
+    &quot;a&quot;: [&quot;in&quot;, &quot;in&quot;, &quot;n1&quot;, &quot;n1&quot;, &quot;n2&quot;, &quot;n3&quot;],
+    &quot;b&quot;: [&quot;n1&quot;, &quot;n2&quot;, &quot;n2&quot;, &quot;n3&quot;, &quot;n3&quot;, &quot;out&quot;],
+    &quot;siemens&quot;: [1.0, 0.5, 2.0, 1.0, 1.0, 4.0],
+})
+codes, nodes = pd.factorize(pd.concat([edges.a, edges.b]))   # node names -&gt; 0 .. n-1
+i, j = np.split(codes, 2)
+w, n = edges.siemens, len(nodes)
+
+# Graph Laplacian L = D - W, built straight from the DataFrame columns.
+W = sparse.from_coo(pd.concat([w, w]), np.r_[i, j], np.r_[j, i], shape=(n, n))
+L = (sp.diags(np.ravel(W.sum(axis=1))) - W).tocsc()
+
+# Ground &quot;out&quot;, inject 1 A at &quot;in&quot;, and solve L v = I on the other nodes.
+keep = np.flatnonzero(nodes != &quot;out&quot;)
+current = pd.Series(0.0, index=nodes[keep])
+current[&quot;in&quot;] = 1.0
+volts = pd.Series(sparse.solve(L[keep][:, keep], current, method=&quot;cholesky&quot;), index=current.index)
+print(volts.round(4))
+print(f&quot;effective resistance in -&gt; out: {volts[&#x27;in&#x27;]:.4f} ohms&quot;)</code></pre></div>
+<div class="output">Output:<pre>in    1.4265
+n1    0.7794
+n2    0.7206
+n3    0.2500
+dtype: float64
+effective resistance in -&gt; out: 1.4265 ohms</pre></div>
 </section>
 <section id="check"><h2>Check your build</h2><p>Confirm the installed version and which BLAS/LAPACK backend your wheel uses:</p><div class="code-block"><span class="lang">python</span><pre><code class="language-python">import peigen
 
