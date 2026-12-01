@@ -199,8 +199,6 @@ def test_input_validation():
     bad_a.data[3] = np.nan
     with pytest.raises(ValueError, match="non-finite"):
         sparse.lstsq(bad_a, b)
-    with pytest.raises(TypeError):
-        sparse.lstsq(a.astype(np.complex128), b)
 
 
 def test_input_not_modified_and_duplicates_summed():

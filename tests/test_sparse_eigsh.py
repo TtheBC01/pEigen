@@ -230,5 +230,5 @@ def test_errors():
         sparse.eigsh(sq, 2, sigma=4.0)
     with pytest.raises(np.linalg.LinAlgError, match="did not converge"):
         sparse.eigsh(A, 6, which="SA", maxiter=1)
-    with pytest.raises(TypeError):
-        sparse.eigsh(A.astype(np.complex128), 2)
+    with pytest.raises(ValueError, match="Hermitian"):
+        sparse.eigsh(A + 1j * sp.triu(A, 1), 2)

@@ -549,12 +549,12 @@ def test_object_arrays_of_complex_values_stay_complex():
     npt.assert_allclose(linalg.norm(np.array([[3j, 4]], dtype=object)), 5.0)
 
 
-def test_sparse_rejects_object_arrays_of_complex_values():
+def test_sparse_keeps_object_arrays_of_complex_values_complex():
     sp = pytest.importorskip("scipy.sparse")
     from peigen import sparse
 
-    with pytest.raises(TypeError, match="complex"):
-        sparse.solve(sp.eye(2, format="csc"), np.array([1 + 2j, 3], dtype=object))
+    x = sparse.solve(sp.eye(2, format="csc"), np.array([1 + 2j, 3], dtype=object))
+    npt.assert_array_equal(x, [1 + 2j, 3])
 
 
 # ---------------------------------------------------- regression: det overflow, NaN input errors

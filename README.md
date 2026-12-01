@@ -70,7 +70,7 @@ x2 = fac.solve(rhs)
 
 ## API overview
 
-The dense routines (`peigen.linalg` and the dense `peigen.decomp` classes) take real or complex input and compute in `float64` or `complex128`: ints and `float32` are converted to `float64`, `complex64` to `complex128`, and a real operand paired with a complex one is promoted, as in NumPy. A real matrix with a complex right-hand side (`solve`, `lstsq`, `LU.solve`, `Cholesky.solve`) is solved as its real and imaginary parts, so the matrix needs no complex copy. Complex input uses the LAPACK `z*` routines (or Eigen's complex solvers): `eigh` treats it as Hermitian and returns real eigenvalues, `cholesky` gives `a = L @ L.conj().T`, `svd`'s third factor is `V^H`, `slogdet`'s sign is a complex number of modulus 1, and `lu`'s `P` stays real, as in SciPy. The sparse routines are real only for now; complex input raises `TypeError` rather than silently discarding the imaginary part.
+The dense routines (`peigen.linalg` and the dense `peigen.decomp` classes) take real or complex input and compute in `float64` or `complex128`: ints and `float32` are converted to `float64`, `complex64` to `complex128`, and a real operand paired with a complex one is promoted, as in NumPy. A real matrix with a complex right-hand side (`solve`, `lstsq`, `LU.solve`, `Cholesky.solve`) is solved as its real and imaginary parts, so the matrix needs no complex copy. Complex input uses the LAPACK `z*` routines (or Eigen's complex solvers): `eigh` treats it as Hermitian and returns real eigenvalues, `cholesky` gives `a = L @ L.conj().T`, `svd`'s third factor is `V^H`, `slogdet`'s sign is a complex number of modulus 1, and `lu`'s `P` stays real, as in SciPy. The sparse routines take complex input too; see [`peigen.sparse`](#peigensparse).
 
 pandas `DataFrame` and `Series` objects are accepted wherever an array is, and results are NumPy arrays, as with `numpy.linalg` and `scipy.linalg`. Operands are matched by position, not aligned on their index; to keep labels, wrap the result (`pd.Series(linalg.solve(A, b), index=A.columns)`). `NaN` propagates as in NumPy, and a mixed-dtype frame holding `pd.NA` raises `TypeError`, so drop or fill missing values first. pandas is not a dependency.
 
@@ -223,7 +223,9 @@ n = linalg.norm(A)
 
 ### `peigen.sparse`
 
-Requires SciPy (`pip install "peigentux[sparse]"`). Sparse matrices are accepted in any SciPy format (`*_matrix` or `*_array`); inputs are converted to CSC internally when needed. `int32` or `int64` index arrays and real data of any dtype are accepted (converted to `int32` / `float64` copies when needed). Non-canonical inputs (unsorted or duplicate entries) are canonicalized on a copy; the caller's matrix is never modified. Matrices whose dimensions or nonzero count exceed the 32-bit range raise `ValueError`.
+Requires SciPy (`pip install "peigentux[sparse]"`). Sparse matrices are accepted in any SciPy format (`*_matrix` or `*_array`); inputs are converted to CSC internally when needed. `int32` or `int64` index arrays and data of any real or complex dtype are accepted (converted to `int32` and `float64` or `complex128` copies when needed). Non-canonical inputs (unsorted or duplicate entries) are canonicalized on a copy; the caller's matrix is never modified. Matrices whose dimensions or nonzero count exceed the 32-bit range raise `ValueError`.
+
+Every sparse routine takes complex matrices and right-hand sides, computed in `complex128`. Where a routine needs a symmetric matrix it needs a Hermitian one instead: CG and MINRES, `cholesky` (`L D L^H`, with real `D`; `slogdet`'s sign stays real, since a Hermitian determinant is real) and `eigsh` (real eigenvalues, complex eigenvectors). Least squares uses `A^H` where it uses `A^T` for real input. `cholesky` reads one triangle, so it cannot tell a Hermitian matrix from a complex *symmetric* one (common in wave problems with absorbing boundaries), which it would factor as a different matrix; it does reject a complex matrix whose diagonal is not real, which catches most of them. Solve complex symmetric matrices with LU. A complex right-hand side with a real matrix runs on the real factorization or solver, with the real and imaginary parts as separate columns, so it costs about two real solves and makes no complex copy of the matrix (`solve_stats` is the exception: it reports one complex solve); a real right-hand side with a complex matrix is promoted. Complex MINRES runs on the equivalent real symmetric system of twice the size (Eigen's MINRES is real only), which takes the same number of iterations.
 
 - `spmm(a, b)`
 - `spspmm(a, b)`
@@ -247,7 +249,7 @@ Y = sparse.spmm(A, B)   # A: (m, n) sparse, B: (n, k) dense → (m, k) dense
 **Requirements and behavior:**
 
 - `A` must be 2D sparse. CSR and CSC are used as they are; other formats are converted to CSR.
-- `B` must be a 2D `float64` array with shape `(n, k)` where `n = A.shape[1]`. Any memory layout works; C-ordered `B` avoids a copy.
+- `B` must be a 2D array with shape `(n, k)` where `n = A.shape[1]`. Any memory layout works; C-ordered `B` avoids a copy. The result is complex if `A` or `B` is (a complex `B` with a real `A` is multiplied as its real and imaginary parts).
 - Releases the GIL while multiplying.
 - Raises `ValueError` on dimension mismatch.
 
@@ -399,7 +401,7 @@ up = sparse.cholesky(sp.triu(K), lower=False)  # only one triangle is read
 kkt = sparse.cholesky(K_indefinite, mode="multifrontal")  # pivoted LDL^T for indefinite matrices
 n_pos, n_neg, n_zero = kkt.inertia      # eigenvalue sign counts, from the pivots of D
 
-L, D, p = fac.L(), fac.D(), fac.P()      # the factors: K[p][:, p] == L @ D @ L.T (SciPy CSC)
+L, D, p = fac.L(), fac.D(), fac.P()      # the factors: K[p][:, p] == L @ D @ L.T (L.conj().T if complex)
 ```
 
 | Parameter | Description |

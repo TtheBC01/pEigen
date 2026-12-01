@@ -50,23 +50,56 @@ void register_dense(py::module_ &m);
 #define PEIGEN_OPENMP_ENABLED 0
 #endif
 
-using Sparse = Eigen::SparseMatrix<double, Eigen::ColMajor, int>;
+// Every sparse routine below is generic over the scalar type T: double, or std::complex<double>
+// for complex input (Hermitian where the real routine needs symmetric). The Python layer picks T
+// from the matrix and hands real right-hand sides to complex matrices as complex, and complex
+// right-hand sides to real matrices as interleaved real columns (see _utils.as_real_columns).
+template <typename T>
+using SpMat = Eigen::SparseMatrix<T, Eigen::ColMajor, int>;
+using Sparse = SpMat<double>;
+
+using IndexArray = py::array_t<int, py::array::c_style | py::array::forcecast>;
+template <typename T>
+using DataArray = py::array_t<T, py::array::c_style | py::array::forcecast>;
+
+// conj(x) that stays real for real x (Eigen's numext::conj).
+template <typename T>
+inline T conj_of(const T &x) {
+  return Eigen::numext::conj(x);
+}
+
+// a * b without the C99 Annex G inf/NaN recovery that std::complex's operator* calls (__muldc3,
+// a library call several times slower than the four multiplies). Used in the hand-written
+// kernels; Eigen's own vectorized kernels compute the same thing. With non-finite input the
+// result is NaN rather than a recovered infinity, which none of these routines would use.
+template <typename T>
+inline T mul(const T &a, const T &b) {
+  if constexpr (is_complex_v<T>) {
+    return T(a.real() * b.real() - a.imag() * b.imag(), a.real() * b.imag() + a.imag() * b.real());
+  } else {
+    return a * b;
+  }
+}
+
+template <typename T>
+inline bool all_finite(const T *values, Eigen::Index n) {
+  return Eigen::Map<const Vec<T>>(values, n).allFinite();
+}
 
 // Zero-copy (when possible) view of a SciPy sparse matrix as an Eigen CSC map.
 //
 // The Eigen::Map points into the three arrays below, so the view must own them: when SciPy stores
-// indices as int64 or data as anything other than float64, the forcecast produces fresh
-// converted arrays whose only reference is held here.
+// indices as int64 or data in another dtype than T, the forcecast produces fresh converted arrays
+// whose only reference is held here.
+template <typename T>
 struct SparseCscView {
   py::object owner;
-  py::array_t<int, py::array::c_style | py::array::forcecast> indptr;
-  py::array_t<int, py::array::c_style | py::array::forcecast> indices;
-  py::array_t<double, py::array::c_style | py::array::forcecast> data;
-  Eigen::Map<const Sparse> mat;
+  IndexArray indptr;
+  IndexArray indices;
+  DataArray<T> data;
+  Eigen::Map<const SpMat<T>> mat;
 
-  SparseCscView(py::object owner_, py::array_t<int, py::array::c_style | py::array::forcecast> indptr_,
-                py::array_t<int, py::array::c_style | py::array::forcecast> indices_,
-                py::array_t<double, py::array::c_style | py::array::forcecast> data_, int rows, int cols,
+  SparseCscView(py::object owner_, IndexArray indptr_, IndexArray indices_, DataArray<T> data_, int rows, int cols,
                 int nnz)
       : owner(std::move(owner_)),
         indptr(std::move(indptr_)),
@@ -87,24 +120,24 @@ static int checked_int32(py::handle value, const char *what) {
   return static_cast<int>(v);
 }
 
-using IndexArray = py::array_t<int, py::array::c_style | py::array::forcecast>;
-using DataArray = py::array_t<double, py::array::c_style | py::array::forcecast>;
-
 // A SciPy sparse matrix in compressed form (CSC, or CSR when allowed), canonical (sorted,
-// duplicate-free), with int32 indices and float64 values. The arrays alias the SciPy matrix when
+// duplicate-free), with int32 indices and values of type T. The arrays alias the SciPy matrix when
 // no conversion was needed.
+template <typename T>
 struct CompressedView {
   py::object owner;
   IndexArray indptr;
   IndexArray indices;
-  DataArray data;
+  DataArray<T> data;
   int rows = 0;
   int cols = 0;
   int nnz = 0;
   bool csr = false;
 };
 
-static CompressedView map_sparse_compressed(py::object matrix_obj, bool allow_csr) {
+// `matrix_obj` as a canonical SciPy CSC matrix (or CSR when allowed and it already is one). Never
+// mutates the caller's matrix.
+static py::object scipy_compressed(py::object matrix_obj, bool allow_csr) {
   py::module_ scipy_sparse = py::module_::import("scipy.sparse");
 
   py::object obj;
@@ -118,55 +151,83 @@ static CompressedView map_sparse_compressed(py::object matrix_obj, bool allow_cs
       obj = matrix_obj.attr(allow_csr ? "tocsr" : "tocsc")();
     }
   }
-  const bool csr = obj.attr("format").cast<std::string>() == "csr";
-
-  const py::object dtype = obj.attr("dtype");
-  if (dtype.attr("kind").cast<std::string>() == "c") {
-    throw py::type_error("complex sparse matrices are not supported; pEigen operates on real float64 data");
-  }
-
-  // Eigen requires sorted, duplicate-free inner indices. Canonicalize a copy so the caller's
-  // matrix is never mutated.
+  // Eigen requires sorted, duplicate-free inner indices. Canonicalize a copy.
   if (!obj.attr("has_canonical_format").cast<bool>()) {
     obj = obj.attr("copy")();
     obj.attr("sum_duplicates")();
   }
+  return obj;
+}
 
+static bool dtype_is_complex(const py::handle &obj) {
+  return obj.attr("dtype").attr("kind").cast<std::string>() == "c";
+}
+
+// The arrays of a matrix returned by scipy_compressed, converted to int32 / T.
+template <typename T>
+static CompressedView<T> compressed_view(py::object obj) {
+  if constexpr (!is_complex_v<T>) {
+    if (dtype_is_complex(obj)) {
+      throw py::type_error("internal error: complex sparse matrix passed to a real routine");
+    }
+  }
   const auto shape = obj.attr("shape").cast<py::tuple>();
-  CompressedView v;
+  CompressedView<T> v;
   v.rows = checked_int32(shape[0], "row count");
   v.cols = checked_int32(shape[1], "column count");
   v.nnz = checked_int32(obj.attr("nnz"), "nonzero count");
-  v.csr = csr;
+  v.csr = obj.attr("format").cast<std::string>() == "csr";
 
   // Index values are bounded by the shape and nnz checked above, so narrowing to int32 is lossless.
   v.indptr = IndexArray::ensure(obj.attr("indptr"));
   v.indices = IndexArray::ensure(obj.attr("indices"));
-  v.data = DataArray::ensure(obj.attr("data"));
+  v.data = DataArray<T>::ensure(obj.attr("data"));
   if (!v.indptr || !v.indices || !v.data) {
-    throw py::type_error("sparse matrix index/data arrays could not be converted to int32/float64");
+    throw py::type_error(std::string("sparse matrix index/data arrays could not be converted to int32/") +
+                         (is_complex_v<T> ? "complex128" : "float64"));
   }
   v.owner = std::move(obj);
   return v;
 }
 
-static std::unique_ptr<SparseCscView> map_sparse_csc(py::object matrix_obj) {
-  CompressedView v = map_sparse_compressed(std::move(matrix_obj), /*allow_csr=*/false);
-  return std::make_unique<SparseCscView>(std::move(v.owner), std::move(v.indptr), std::move(v.indices),
-                                         std::move(v.data), v.rows, v.cols, v.nnz);
+template <typename T>
+static std::unique_ptr<SparseCscView<T>> csc_view(py::object obj) {
+  CompressedView<T> v = compressed_view<T>(std::move(obj));
+  return std::make_unique<SparseCscView<T>>(std::move(v.owner), std::move(v.indptr), std::move(v.indices),
+                                            std::move(v.data), v.rows, v.cols, v.nnz);
 }
 
-static py::object to_scipy_csc(const Sparse &mat) {
+template <typename T>
+static std::unique_ptr<SparseCscView<T>> map_sparse_csc(py::object matrix_obj) {
+  return csc_view<T>(scipy_compressed(std::move(matrix_obj), /*allow_csr=*/false));
+}
+
+// A right-hand side as an array of T. A complex one for a real matrix would lose its imaginary
+// part in the cast; the Python layer passes those as interleaved real columns instead.
+template <typename T>
+static ArrayIn<T> rhs_array(const py::array &b, const char *name = "b") {
+  if constexpr (!is_complex_v<T>) {
+    if (b.dtype().kind() == 'c') {
+      throw py::type_error(std::string(name) + " is complex but the matrix is real; pass both as complex");
+    }
+  }
+  ArrayIn<T> out = ArrayIn<T>::ensure(b);
+  if (!out) throw py::error_already_set();
+  return out;
+}
+
+template <typename T>
+static py::object to_scipy_csc(const SpMat<T> &mat) {
   py::module_ sparse_mod = py::module_::import("scipy.sparse");
 
-  Sparse cpy = mat;
+  SpMat<T> cpy = mat;
   cpy.makeCompressed();
 
-  py::array_t<double> data(cpy.nonZeros());
+  py::array_t<T> data(cpy.nonZeros());
   py::array_t<int> indices(cpy.nonZeros());
   py::array_t<int> indptr(cpy.outerSize() + 1);
 
-  std::memcpy(data.mutable_data(), cpy.valuePtr(), sizeof(double) * cpy.nonZeros());
+  std::memcpy(data.mutable_data(), cpy.valuePtr(), sizeof(T) * cpy.nonZeros());
   std::memcpy(indices.mutable_data(), cpy.innerIndexPtr(), sizeof(int) * cpy.nonZeros());
   std::memcpy(indptr.mutable_data(), cpy.outerIndexPtr(), sizeof(int) * (cpy.outerSize() + 1));
 
@@ -175,9 +236,27 @@ static py::object to_scipy_csc(const Sparse &mat) {
   return sparse_mod.attr("csc_matrix")(*args);
 }
 
+// Solves for every column of rhs in one call: SparseLU's supernodal triangular solves then work
+// on the block of right-hand sides with dense kernels instead of streaming L and U once per column.
+template <typename T>
+static void sparse_lu_solve_into(const Eigen::SparseLU<SpMat<T>> &lu, const Eigen::Ref<const RowMat<T>> &rhs,
+                                 Eigen::Map<RowMat<T>> &out) {
+  if (rhs.cols() == 1) {
+    out.col(0) = lu.solve(rhs.col(0));
+  } else {
+    const ColMat<T> b = rhs;
+    const ColMat<T> x = lu.solve(b);
+    out = x;
+  }
+  if (lu.info() != Eigen::Success) {
+    throw std::runtime_error("SparseLU solve failed");
+  }
+}
+
+template <typename T>
 class SparseFactorized {
  public:
-  explicit SparseFactorized(const Sparse &a) : lu_(std::make_unique<Eigen::SparseLU<Sparse>>()) {
+  explicit SparseFactorized(const SpMat<T> &a) : lu_(std::make_unique<Eigen::SparseLU<SpMat<T>>>()) {
     lu_->analyzePattern(a);
     lu_->factorize(a);
     if (lu_->info() != Eigen::Success) {
@@ -185,21 +264,17 @@ class SparseFactorized {
     }
   }
 
-  py::array_t<double> solve(const py::array_t<double, py::array::forcecast> &b) const {
-    std::unique_ptr<RowMatrix> owned_b;
-    const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
+  py::array_t<T> solve(const py::array &b_in) const {
+    const ArrayIn<T> b = rhs_array<T>(b_in);
+    std::unique_ptr<RowMat<T>> owned_b;
+    const Eigen::Ref<const RowMat<T>> rhs = dense_row_ref(b, "b", owned_b);
     if (rhs.rows() != lu_->rows()) {
       throw py::value_error("factorized matrix and rhs shape mismatch");
     }
 
-    py::array_t<double> out_arr = make_output_array(rhs.rows(), rhs.cols());
-    Eigen::Map<RowMatrix> out(out_arr.mutable_data(), rhs.rows(), rhs.cols());
-    for (int col = 0; col < rhs.cols(); ++col) {
-      out.col(col) = lu_->solve(rhs.col(col));
-      if (lu_->info() != Eigen::Success) {
-        throw std::runtime_error("SparseLU solve failed");
-      }
-    }
+    py::array_t<T> out_arr = make_output_array<T>(rhs.rows(), rhs.cols());
+    Eigen::Map<RowMat<T>> out(out_arr.mutable_data(), rhs.rows(), rhs.cols());
+    sparse_lu_solve_into(*lu_, rhs, out);
     return out_arr;
   }
 
@@ -207,7 +282,7 @@ class SparseFactorized {
   Eigen::Index cols() const { return lu_->cols(); }
 
  private:
-  std::unique_ptr<Eigen::SparseLU<Sparse>> lu_;
+  std::unique_ptr<Eigen::SparseLU<SpMat<T>>> lu_;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -215,24 +290,27 @@ class SparseFactorized {
 // ---------------------------------------------------------------------------------------------
 
 // Type-erased interface over the (simplicial LDLT | simplicial LLT | multifrontal LDLT) x
-// (AMD | natural) Eigen solver instantiations.
+// (AMD | natural) Eigen solver instantiations. For complex T the matrix is Hermitian and the
+// factorization is L D L^H (D real, or with 2x2 Hermitian blocks), or L L^H.
+template <typename T>
 class CholeskyBackend {
  public:
   virtual ~CholeskyBackend() = default;
-  virtual void analyze(const Sparse &a) = 0;
-  virtual void factorize(const Sparse &a, double shift) = 0;
+  virtual void analyze(const SpMat<T> &a) = 0;
+  virtual void factorize(const SpMat<T> &a, double shift) = 0;
   virtual Eigen::ComputationInfo info() const = 0;
   // Solve A x = b for all columns of b at once; writes x (row-major, same shape as b) into out.
-  virtual void solve_into(const Eigen::Ref<const RowMatrix> &b, double *out) const = 0;
+  virtual void solve_into(const Eigen::Ref<const RowMat<T>> &b, T *out) const = 0;
+  // A Hermitian determinant is real, so sign is -1, 0 or 1 for either T.
   virtual std::pair<double, double> slogdet() const = 0;
   virtual Eigen::Index factor_nnz() const = 0;
   // (positive, negative, zero) pivot counts: the inertia of the factorized matrix by Sylvester's law.
   virtual std::array<Eigen::Index, 3> inertia() const = 0;
-  // The factors, in pivot order: A[p][:, p] = L D L^T for the shifted matrix, with p = pivot_order().
+  // The factors, in pivot order: A[p][:, p] = L D L^H for the shifted matrix, with p = pivot_order().
   // L is lower triangular with its diagonal stored (unit for LDLT); D is diagonal, or block diagonal
   // with 2x2 blocks for multifrontal LDLT, and the identity for LLT.
-  virtual Sparse factor_L() const = 0;
-  virtual Sparse factor_D() const = 0;
+  virtual SpMat<T> factor_L() const = 0;
+  virtual SpMat<T> factor_D() const = 0;
   // p[k] is the row of the (shifted) input matrix that became pivot k.
   virtual Eigen::VectorXi pivot_order() const = 0;
 };
@@ -244,20 +322,23 @@ static Eigen::VectorXi pivot_order_from(const Eigen::PermutationMatrix<Eigen::Dy
   return pinv.indices();
 }
 
-static Sparse diagonal_sparse(const Vector &d) {
-  Sparse out(d.size(), d.size());
+template <typename T, typename Derived>
+static SpMat<T> diagonal_sparse(const Eigen::MatrixBase<Derived> &d) {
+  SpMat<T> out(d.size(), d.size());
   out.reserve(Eigen::VectorXi::Constant(d.size(), 1));
-  for (Eigen::Index i = 0; i < d.size(); ++i) out.insert(i, i) = d[i];
+  for (Eigen::Index i = 0; i < d.size(); ++i) out.insert(i, i) = T(d[i]);
   out.makeCompressed();
   return out;
 }
 
 template <typename Solver, bool IsLDLT>
-class CholeskyBackendImpl final : public CholeskyBackend {
+class CholeskyBackendImpl final : public CholeskyBackend<typename Solver::Scalar> {
  public:
-  void analyze(const Sparse &a) override { solver_.analyzePattern(a); }
+  using T = typename Solver::Scalar;
 
-  void factorize(const Sparse &a, double shift) override {
+  void analyze(const SpMat<T> &a) override { solver_.analyzePattern(a); }
+
+  void factorize(const SpMat<T> &a, double shift) override {
     solver_.setShift(shift);
     solver_.factorize(a);
   }
@@ -270,7 +351,8 @@ class CholeskyBackendImpl final : public CholeskyBackend {
   //
   // Factor layout (Eigen SimplicialCholesky): L is column-major; for LLT the diagonal is the first
   // entry of each column, for LDLT L is unit-lower (diagonal not stored) and D is kept separately.
-  void solve_into(const Eigen::Ref<const RowMatrix> &b, double *out) const override {
+  // The diagonal of D (or L) is real for a Hermitian matrix.
+  void solve_into(const Eigen::Ref<const RowMat<T>> &b, T *out) const override {
     const auto &L = solver_.matrixL().nestedExpression();
     const Eigen::Index n = L.rows();
     const Eigen::Index k = b.cols();
@@ -278,7 +360,7 @@ class CholeskyBackendImpl final : public CholeskyBackend {
     const bool permuted = perm.size() > 0;
 
     // x = P b   (Eigen convention: (P b)[perm[i]] = b[i])
-    std::vector<double> x(static_cast<std::size_t>(n * k));
+    std::vector<T> x(static_cast<std::size_t>(n * k));
     for (Eigen::Index i = 0; i < n; ++i) {
       const Eigen::Index dst = permuted ? perm.indices()[i] : i;
       std::copy_n(&b(i, 0), k, &x[static_cast<std::size_t>(dst * k)]);
@@ -288,66 +370,66 @@ class CholeskyBackendImpl final : public CholeskyBackend {
     const int *Lp = L.outerIndexPtr();
     const int *Lnz = L.innerNonZeroPtr();
     const int *Li = L.innerIndexPtr();
-    const double *Lx = L.valuePtr();
+    const T *Lx = L.valuePtr();
     auto col_end = [&](Eigen::Index j) -> int { return Lnz ? Lp[j] + Lnz[j] : Lp[j + 1]; };
 
     // Reciprocal diagonal: D^{-1} for LDLT, diag(L)^{-1} for LLT (computed off the critical path).
     Vector inv_diag(n);
     if constexpr (IsLDLT) {
-      inv_diag = solver_.vectorD().cwiseInverse();
+      inv_diag = solver_.vectorD().real().cwiseInverse();
     } else {
-      for (Eigen::Index j = 0; j < n; ++j) inv_diag[j] = 1.0 / Lx[Lp[j]];
+      for (Eigen::Index j = 0; j < n; ++j) inv_diag[j] = 1.0 / Eigen::numext::real(Lx[Lp[j]]);
     }
     constexpr int skip_diag = IsLDLT ? 0 : 1;  // LLT stores the diagonal first in each column
-    double *X = x.data();
+    T *X = x.data();
 
     if (k == 1) {
       // Forward: L y = x
       for (Eigen::Index j = 0; j < n; ++j) {
         if constexpr (!IsLDLT) X[j] *= inv_diag[j];
-        const double xj = X[j];
-        if (xj != 0.0) {
-          for (int p = Lp[j] + skip_diag, e = col_end(j); p < e; ++p) X[Li[p]] -= Lx[p] * xj;
+        const T xj = X[j];
+        if (xj != T(0)) {
+          for (int p = Lp[j] + skip_diag, e = col_end(j); p < e; ++p) X[Li[p]] -= mul(Lx[p], xj);
         }
       }
       if constexpr (IsLDLT) {
         for (Eigen::Index j = 0; j < n; ++j) X[j] *= inv_diag[j];
       }
-      // Backward: L^T z = y
+      // Backward: L^H z = y
       for (Eigen::Index j = n - 1; j >= 0; --j) {
-        double acc = X[j];
-        for (int p = Lp[j] + skip_diag, e = col_end(j); p < e; ++p) acc -= Lx[p] * X[Li[p]];
+        T acc = X[j];
+        for (int p = Lp[j] + skip_diag, e = col_end(j); p < e; ++p) acc -= mul(conj_of(Lx[p]), X[Li[p]]);
         if constexpr (!IsLDLT) acc *= inv_diag[j];
         X[j] = acc;
       }
     } else {
       // Forward: L y = x (column-oriented: scatter column j into later rows).
       for (Eigen::Index j = 0; j < n; ++j) {
-        double *xj = X + j * k;
+        T *xj = X + j * k;
         if constexpr (!IsLDLT) {
           const double inv = inv_diag[j];
           for (Eigen::Index c = 0; c < k; ++c) xj[c] *= inv;
         }
         for (int p = Lp[j] + skip_diag, e = col_end(j); p < e; ++p) {
-          const double v = Lx[p];
-          double *xi = X + static_cast<Eigen::Index>(Li[p]) * k;
-          for (Eigen::Index c = 0; c < k; ++c) xi[c] -= v * xj[c];
+          const T v = Lx[p];
+          T *xi = X + static_cast<Eigen::Index>(Li[p]) * k;
+          for (Eigen::Index c = 0; c < k; ++c) xi[c] -= mul(v, xj[c]);
         }
       }
       if constexpr (IsLDLT) {
         for (Eigen::Index j = 0; j < n; ++j) {
           const double inv = inv_diag[j];
-          double *xj = X + j * k;
+          T *xj = X + j * k;
           for (Eigen::Index c = 0; c < k; ++c) xj[c] *= inv;
         }
       }
-      // Backward: L^T z = y (row j of L^T is column j of L: gather from later rows).
+      // Backward: L^H z = y (row j of L^H is column j of L, conjugated: gather from later rows).
       for (Eigen::Index j = n - 1; j >= 0; --j) {
-        double *xj = X + j * k;
+        T *xj = X + j * k;
         for (int p = Lp[j] + skip_diag, e = col_end(j); p < e; ++p) {
-          const double v = Lx[p];
-          const double *xi = X + static_cast<Eigen::Index>(Li[p]) * k;
-          for (Eigen::Index c = 0; c < k; ++c) xj[c] -= v * xi[c];
+          const T v = conj_of(Lx[p]);
+          const T *xi = X + static_cast<Eigen::Index>(Li[p]) * k;
+          for (Eigen::Index c = 0; c < k; ++c) xj[c] -= mul(v, xi[c]);
         }
         if constexpr (!IsLDLT) {
           const double inv = inv_diag[j];
@@ -367,7 +449,7 @@ class CholeskyBackendImpl final : public CholeskyBackend {
   // permutation is symmetric (P A P^T), so it does not change the determinant.
   std::pair<double, double> slogdet() const override {
     if constexpr (IsLDLT) {
-      const Vector d = solver_.vectorD();
+      const Vector d = solver_.vectorD().real();
       double sign = 1.0;
       double logabs = 0.0;
       for (Eigen::Index i = 0; i < d.size(); ++i) {
@@ -381,18 +463,18 @@ class CholeskyBackendImpl final : public CholeskyBackend {
       }
       return {sign, logabs};
     } else {
-      const Vector diag = solver_.matrixL().nestedExpression().diagonal();
+      const Vector diag = solver_.matrixL().nestedExpression().diagonal().real();
       return {1.0, 2.0 * diag.array().log().sum()};
     }
   }
 
   Eigen::Index factor_nnz() const override { return solver_.matrixL().nestedExpression().nonZeros(); }
 
-  Sparse factor_L() const override {
-    Sparse L = solver_.matrixL().nestedExpression();
+  SpMat<T> factor_L() const override {
+    SpMat<T> L = solver_.matrixL().nestedExpression();
     if constexpr (IsLDLT) {
       // SimplicialLDLT stores L strictly lower; its unit diagonal is implicit.
-      Sparse identity(L.rows(), L.cols());
+      SpMat<T> identity(L.rows(), L.cols());
       identity.setIdentity();
       L = L + identity;
     }
@@ -400,11 +482,11 @@ class CholeskyBackendImpl final : public CholeskyBackend {
     return L;
   }
 
-  Sparse factor_D() const override {
+  SpMat<T> factor_D() const override {
     if constexpr (IsLDLT) {
-      return diagonal_sparse(solver_.vectorD());
+      return diagonal_sparse<T>(solver_.vectorD().real());
     } else {
-      return diagonal_sparse(Vector::Ones(solver_.rows()));
+      return diagonal_sparse<T>(Vector::Ones(solver_.rows()));
     }
   }
 
@@ -415,7 +497,7 @@ class CholeskyBackendImpl final : public CholeskyBackend {
   std::array<Eigen::Index, 3> inertia() const override {
     const Eigen::Index n = solver_.rows();
     if constexpr (IsLDLT) {
-      const Vector d = solver_.vectorD();
+      const Vector d = solver_.vectorD().real();
       const Eigen::Index pos = (d.array() > 0.0).count();
       const Eigen::Index neg = (d.array() < 0.0).count();
       return {pos, neg, n - pos - neg};
@@ -440,6 +522,7 @@ class CholeskyBackendImpl final : public CholeskyBackend {
 // consecutive columns whose row patterns nest (column j+1 = column j without row j) are merged.
 // Each supernode is packed as a dense column-major (order x width) block whose first `width` rows
 // are its own pivots, which are consecutive in pivot order.
+template <typename T>
 class SupernodalLDLT {
  public:
   template <typename Solver>
@@ -451,49 +534,50 @@ class SupernodalLDLT {
   }
 
   // b, out: row-major n x k.
-  void solve_into(const Eigen::Ref<const RowMatrix> &b, double *out) const {
+  void solve_into(const Eigen::Ref<const RowMat<T>> &b, T *out) const {
     const Eigen::Index k = b.cols();
     // X = P b: (P b)[perm[i]] = b[i]
-    RowMatrix X(n_, k);
+    RowMat<T> X(n_, k);
     for (Eigen::Index i = 0; i < n_; ++i) X.row(perm_[i]) = b.row(i);
-    RowMatrix scratch(max_below_, k);
-    double *x = X.data();
+    RowMat<T> scratch(max_below_, k);
+    T *x = X.data();
 
     // L Y = X
     for (const Super &s : supers_) {
-      const double *lv = values_.data() + s.values;
+      const T *lv = values_.data() + s.values;
       const int *rows = rows_.data() + s.rows;
       const Eigen::Index m = s.order, c = s.width, below = m - c;
       if (dense(s)) {
-        Eigen::Map<const ColMatrix> blk(lv, m, c);
-        Eigen::Map<RowMatrix> top(x + s.first * k, c, k);
-        blk.topRows(c).triangularView<Eigen::UnitLower>().solveInPlace(top);
+        Eigen::Map<const ColMat<T>> blk(lv, m, c);
+        Eigen::Map<RowMat<T>> top(x + s.first * k, c, k);
+        blk.topRows(c).template triangularView<Eigen::UnitLower>().solveInPlace(top);
         auto t = scratch.topRows(below);
         t.noalias() = blk.bottomRows(below) * top;
         for (Eigen::Index i = 0; i < below; ++i) X.row(rows[c + i]) -= t.row(i);
       } else {
         for (Eigen::Index j = 0; j < c; ++j) {
-          const double *xj = x + (s.first + j) * k;
-          const double *col = lv + j * m;
+          const T *xj = x + (s.first + j) * k;
+          const T *col = lv + j * m;
           for (Eigen::Index i = j + 1; i < m; ++i) {
-            const double v = col[i];
-            double *xi = x + static_cast<Eigen::Index>(rows[i]) * k;
-            for (Eigen::Index q = 0; q < k; ++q) xi[q] -= v * xj[q];
+            const T v = col[i];
+            T *xi = x + static_cast<Eigen::Index>(rows[i]) * k;
+            for (Eigen::Index q = 0; q < k; ++q) xi[q] -= mul(v, xj[q]);
           }
         }
       }
     }
 
-    // D Z = Y, with 1x1 and 2x2 blocks.
+    // D Z = Y, with 1x1 and 2x2 (Hermitian) blocks.
     for (Eigen::Index p = 0; p < n_; ++p) {
-      double *xp = x + p * k;
+      T *xp = x + p * k;
       if (two_by_two_[p]) {
-        double *xq = xp + k;
-        const double a = dinv_[p], off = dinv_off_[p], d = dinv_[p + 1];
+        T *xq = xp + k;
+        const double a = dinv_[p], d = dinv_[p + 1];
+        const T lo = dinv_off_[p], up = conj_of(lo);
         for (Eigen::Index q = 0; q < k; ++q) {
-          const double y1 = xp[q], y2 = xq[q];
-          xp[q] = a * y1 + off * y2;
-          xq[q] = off * y1 + d * y2;
+          const T y1 = xp[q], y2 = xq[q];
+          xp[q] = a * y1 + mul(up, y2);
+          xq[q] = mul(lo, y1) + d * y2;
         }
         ++p;
       } else {
@@ -502,27 +586,27 @@ class SupernodalLDLT {
       }
     }
 
-    // L^T W = Z
+    // L^H W = Z
     for (auto it = supers_.rbegin(); it != supers_.rend(); ++it) {
       const Super &s = *it;
-      const double *lv = values_.data() + s.values;
+      const T *lv = values_.data() + s.values;
       const int *rows = rows_.data() + s.rows;
       const Eigen::Index m = s.order, c = s.width, below = m - c;
       if (dense(s)) {
-        Eigen::Map<const ColMatrix> blk(lv, m, c);
-        Eigen::Map<RowMatrix> top(x + s.first * k, c, k);
+        Eigen::Map<const ColMat<T>> blk(lv, m, c);
+        Eigen::Map<RowMat<T>> top(x + s.first * k, c, k);
         auto g = scratch.topRows(below);
         for (Eigen::Index i = 0; i < below; ++i) g.row(i) = X.row(rows[c + i]);
-        top.noalias() -= blk.bottomRows(below).transpose() * g;
-        blk.topRows(c).transpose().triangularView<Eigen::UnitUpper>().solveInPlace(top);
+        top.noalias() -= blk.bottomRows(below).adjoint() * g;
+        blk.topRows(c).adjoint().template triangularView<Eigen::UnitUpper>().solveInPlace(top);
       } else {
         for (Eigen::Index j = c - 1; j >= 0; --j) {
-          double *xj = x + (s.first + j) * k;
-          const double *col = lv + j * m;
+          T *xj = x + (s.first + j) * k;
+          const T *col = lv + j * m;
           for (Eigen::Index i = j + 1; i < m; ++i) {
-            const double v = col[i];
-            const double *xi = x + static_cast<Eigen::Index>(rows[i]) * k;
-            for (Eigen::Index q = 0; q < k; ++q) xj[q] -= v * xi[q];
+            const T v = conj_of(col[i]);
+            const T *xi = x + static_cast<Eigen::Index>(rows[i]) * k;
+            for (Eigen::Index q = 0; q < k; ++q) xj[q] -= mul(v, xi[q]);
           }
         }
       }
@@ -544,10 +628,10 @@ class SupernodalLDLT {
   static constexpr Eigen::Index kDenseMinSize = 1024;
   static bool dense(const Super &s) { return s.width > 1 && s.order * s.width >= kDenseMinSize; }
 
-  void build_blocks(const Sparse &L) {
+  void build_blocks(const SpMat<T> &L) {
     const int *lp = L.outerIndexPtr();
     const int *li = L.innerIndexPtr();
-    const double *lx = L.valuePtr();
+    const T *lx = L.valuePtr();
     // L comes from setFromTriplets: compressed, sorted rows, unit diagonal first in each column.
     Eigen::Index j = 0;
     while (j < n_) {
@@ -565,8 +649,8 @@ class SupernodalLDLT {
       const Eigen::Index order = lp[j + 1] - lp[j];
       Super s{j, width, order, rows_.size(), values_.size()};
       rows_.insert(rows_.end(), li + lp[j], li + lp[j + 1]);
-      values_.resize(values_.size() + static_cast<std::size_t>(order * width), 0.0);
-      double *blk = values_.data() + s.values;
+      values_.resize(values_.size() + static_cast<std::size_t>(order * width), T(0));
+      T *blk = values_.data() + s.values;
       for (Eigen::Index c = 0; c < width; ++c) {
         // Column j + c holds rows (j + c, ...) = the supernode's rows from index c on.
         std::copy(lx + lp[j + c], lx + lp[j + c + 1], blk + c * order + c);
@@ -577,17 +661,21 @@ class SupernodalLDLT {
     }
   }
 
-  void build_dinv(const Vector &d, const Vector &sub) {
+  void build_dinv(const Vector &d, const Vec<T> &sub) {
     dinv_.assign(static_cast<std::size_t>(n_), 0.0);
-    dinv_off_.assign(static_cast<std::size_t>(n_), 0.0);
+    dinv_off_.assign(static_cast<std::size_t>(n_), T(0));
     two_by_two_.assign(static_cast<std::size_t>(n_), 0);
     for (Eigen::Index p = 0; p < n_; ++p) {
-      if (p + 1 < n_ && sub[p] != 0.0) {
-        // Inverse of [[d1, b], [b, d2]], scaled so that the determinant doesn't overflow.
-        const double d1 = d[p], d2 = d[p + 1], b = sub[p];
-        const double scale = std::max({std::abs(d1), std::abs(d2), std::abs(b)});
-        const double a = d1 / scale, c = d2 / scale, bs = b / scale;
-        const double det = a * c - bs * bs;
+      if (p + 1 < n_ && sub[p] != T(0)) {
+        // Inverse of the Hermitian block [[d1, conj(b)], [b, d2]] (d1, d2 real):
+        // [[d2, -conj(b)], [-b, d1]] / (d1 d2 - |b|^2), scaled so that the determinant doesn't
+        // overflow. dinv_off_ keeps the lower entry; the upper one is its conjugate.
+        const double d1 = d[p], d2 = d[p + 1];
+        const T b = sub[p];
+        const double scale = std::max({std::abs(d1), std::abs(d2), static_cast<double>(std::abs(b))});
+        const double a = d1 / scale, c = d2 / scale;
+        const T bs = b / scale;
+        const double det = a * c - Eigen::numext::abs2(bs);
         dinv_[p] = (c / det) / scale;
         dinv_[p + 1] = (a / det) / scale;
         dinv_off_[p] = (-bs / det) / scale;
@@ -604,8 +692,9 @@ class SupernodalLDLT {
   std::vector<int> perm_;
   std::vector<Super> supers_;
   std::vector<int> rows_;
-  std::vector<double> values_;
-  std::vector<double> dinv_, dinv_off_;
+  std::vector<T> values_;
+  std::vector<double> dinv_;
+  std::vector<T> dinv_off_;
   std::vector<char> two_by_two_;
 };
 
@@ -615,18 +704,18 @@ class SupernodalLDLT {
 // It has no setShift(), so the shift is applied to a copy: A + shift * I with an explicit
 // diagonal. The identity contributes structural diagonal entries even when shift == 0, so the
 // analyzed pattern is the same for every shift and refactorize() can change it freely.
-template <typename Ordering>
-class MultifrontalBackend final : public CholeskyBackend {
+template <typename T, typename Ordering>
+class MultifrontalBackend final : public CholeskyBackend<T> {
  public:
-  using Solver = Eigen::MultifrontalLDLT<Sparse, Eigen::Lower, Ordering>;
+  using Solver = Eigen::MultifrontalLDLT<SpMat<T>, Eigen::Lower, Ordering>;
 
-  void analyze(const Sparse &a) override {
+  void analyze(const SpMat<T> &a) override {
     identity_.resize(a.rows(), a.cols());
     identity_.setIdentity();
     solver_.analyzePattern(shifted(a, 0.0));
   }
 
-  void factorize(const Sparse &a, double shift) override {
+  void factorize(const SpMat<T> &a, double shift) override {
     std::lock_guard<std::mutex> lock(blocked_mutex_);
     blocked_.reset();
     solver_.factorize(shifted(a, shift));
@@ -638,23 +727,23 @@ class MultifrontalBackend final : public CholeskyBackend {
   // Several: the supernodal blocked solve, built from the factor on first use and then kept
   // until the next factorize(). Building it costs about as much as one many-RHS solve and holds
   // a second copy of L.
-  void solve_into(const Eigen::Ref<const RowMatrix> &b, double *out) const override {
+  void solve_into(const Eigen::Ref<const RowMat<T>> &b, T *out) const override {
     if (b.cols() == 1) {
-      const Vector x = solver_.solve(Vector(b.col(0)));
+      const Vec<T> x = solver_.solve(Vec<T>(b.col(0)));
       std::copy_n(x.data(), x.size(), out);
       return;
     }
-    std::shared_ptr<const SupernodalLDLT> blocked;
+    std::shared_ptr<const SupernodalLDLT<T>> blocked;
     {
       std::lock_guard<std::mutex> lock(blocked_mutex_);
-      if (!blocked_) blocked_ = std::make_shared<const SupernodalLDLT>(solver_);
+      if (!blocked_) blocked_ = std::make_shared<const SupernodalLDLT<T>>(solver_);
       blocked = blocked_;
     }
     blocked->solve_into(b, out);
   }
 
   std::pair<double, double> slogdet() const override {
-    const double sign = solver_.signDeterminant();
+    const double sign = Eigen::numext::real(solver_.signDeterminant());
     if (sign == 0.0) return {0.0, -std::numeric_limits<double>::infinity()};
     return {sign, solver_.logAbsDeterminant()};
   }
@@ -665,26 +754,27 @@ class MultifrontalBackend final : public CholeskyBackend {
     return {solver_.numPositive(), solver_.numNegative(), solver_.numZero()};
   }
 
-  Sparse factor_L() const override {
-    Sparse L = solver_.matrixL();  // unit diagonal stored; keeps the explicit zeros of merged fronts
+  SpMat<T> factor_L() const override {
+    SpMat<T> L = solver_.matrixL();  // unit diagonal stored; keeps the explicit zeros of merged fronts
     L.makeCompressed();
     return L;
   }
 
-  Sparse factor_D() const override {
+  // Block diagonal D: a 2x2 block is [[d_k, conj(s_k)], [s_k, d_k+1]] with s = subDiagonal().
+  SpMat<T> factor_D() const override {
     const Vector &d = solver_.vectorD();
-    const Vector &sub = solver_.subDiagonal();
+    const Vec<T> &sub = solver_.subDiagonal();
     const Eigen::Index n = d.size();
-    std::vector<Eigen::Triplet<double, int>> entries;
-    entries.reserve(static_cast<std::size_t>(n) + 2 * static_cast<std::size_t>((sub.array() != 0.0).count()));
+    std::vector<Eigen::Triplet<T, int>> entries;
+    entries.reserve(static_cast<std::size_t>(n) + 2 * static_cast<std::size_t>((sub.array() != T(0)).count()));
     for (Eigen::Index k = 0; k < n; ++k) {
-      entries.emplace_back(static_cast<int>(k), static_cast<int>(k), d[k]);
-      if (k + 1 < n && sub[k] != 0.0) {  // pivots k and k+1 form a 2x2 block
+      entries.emplace_back(static_cast<int>(k), static_cast<int>(k), T(d[k]));
+      if (k + 1 < n && sub[k] != T(0)) {  // pivots k and k+1 form a 2x2 block
         entries.emplace_back(static_cast<int>(k + 1), static_cast<int>(k), sub[k]);
-        entries.emplace_back(static_cast<int>(k), static_cast<int>(k + 1), sub[k]);
+        entries.emplace_back(static_cast<int>(k), static_cast<int>(k + 1), conj_of(sub[k]));
       }
     }
-    Sparse out(n, n);
+    SpMat<T> out(n, n);
     out.setFromTriplets(entries.begin(), entries.end());
     return out;
   }
@@ -694,36 +784,39 @@ class MultifrontalBackend final : public CholeskyBackend {
   }
 
  private:
-  Sparse shifted(const Sparse &a, double shift) const {
-    Sparse out = a + shift * identity_;
+  SpMat<T> shifted(const SpMat<T> &a, double shift) const {
+    SpMat<T> out = a + T(shift) * identity_;
     out.makeCompressed();
     return out;
   }
 
   Solver solver_;
-  Sparse identity_;
+  SpMat<T> identity_;
   mutable std::mutex blocked_mutex_;
-  mutable std::shared_ptr<const SupernodalLDLT> blocked_;
+  mutable std::shared_ptr<const SupernodalLDLT<T>> blocked_;
 };
 
-static std::unique_ptr<CholeskyBackend> make_cholesky_backend(const std::string &mode, const std::string &ordering) {
+template <typename T>
+static std::unique_ptr<CholeskyBackend<T>> make_cholesky_backend(const std::string &mode,
+                                                                 const std::string &ordering) {
   using Amd = Eigen::AMDOrdering<int>;
   using Natural = Eigen::NaturalOrdering<int>;
+  using S = SpMat<T>;
   if (ordering != "amd" && ordering != "natural") {
     throw py::value_error("ordering must be one of: amd, natural");
   }
   const bool amd = ordering == "amd";
   if (mode == "ldlt") {
-    if (amd) return std::make_unique<CholeskyBackendImpl<Eigen::SimplicialLDLT<Sparse, Eigen::Lower, Amd>, true>>();
-    return std::make_unique<CholeskyBackendImpl<Eigen::SimplicialLDLT<Sparse, Eigen::Lower, Natural>, true>>();
+    if (amd) return std::make_unique<CholeskyBackendImpl<Eigen::SimplicialLDLT<S, Eigen::Lower, Amd>, true>>();
+    return std::make_unique<CholeskyBackendImpl<Eigen::SimplicialLDLT<S, Eigen::Lower, Natural>, true>>();
   }
   if (mode == "llt") {
-    if (amd) return std::make_unique<CholeskyBackendImpl<Eigen::SimplicialLLT<Sparse, Eigen::Lower, Amd>, false>>();
-    return std::make_unique<CholeskyBackendImpl<Eigen::SimplicialLLT<Sparse, Eigen::Lower, Natural>, false>>();
+    if (amd) return std::make_unique<CholeskyBackendImpl<Eigen::SimplicialLLT<S, Eigen::Lower, Amd>, false>>();
+    return std::make_unique<CholeskyBackendImpl<Eigen::SimplicialLLT<S, Eigen::Lower, Natural>, false>>();
   }
   if (mode == "multifrontal") {
-    if (amd) return std::make_unique<MultifrontalBackend<Amd>>();
-    return std::make_unique<MultifrontalBackend<Natural>>();
+    if (amd) return std::make_unique<MultifrontalBackend<T, Amd>>();
+    return std::make_unique<MultifrontalBackend<T, Natural>>();
   }
   throw py::value_error("mode must be one of: ldlt, llt, multifrontal");
 }
@@ -734,11 +827,12 @@ static std::unique_ptr<CholeskyBackend> make_cholesky_backend(const std::string 
 // the numeric phase for a matrix with an identical sparsity pattern. Eigen does not verify the
 // pattern itself and a mismatch would write past the analyzed storage, so the pattern is stored
 // and checked here.
+template <typename T>
 class SparseCholesky {
  public:
   SparseCholesky(py::object a, const std::string &mode, const std::string &ordering, double shift)
-      : backend_(make_cholesky_backend(mode, ordering)), mode_(mode), ordering_(ordering) {
-    const auto view = map_sparse_csc(std::move(a));
+      : backend_(make_cholesky_backend<T>(mode, ordering)), mode_(mode), ordering_(ordering) {
+    const auto view = map_sparse_csc<T>(std::move(a));
     if (view->mat.rows() != view->mat.cols()) {
       throw py::value_error("cholesky requires a square sparse matrix");
     }
@@ -746,13 +840,13 @@ class SparseCholesky {
     outer_.assign(view->indptr.data(), view->indptr.data() + view->indptr.size());
     inner_.assign(view->indices.data(), view->indices.data() + view->mat.nonZeros());
 
-    const Sparse mat = view->mat;
+    const SpMat<T> mat = view->mat;
     backend_->analyze(mat);
     factorize_checked(mat, shift);
   }
 
   void refactorize(py::object a, std::optional<double> shift) {
-    const auto view = map_sparse_csc(std::move(a));
+    const auto view = map_sparse_csc<T>(std::move(a));
     const auto &m = view->mat;
     const bool same_pattern =
         m.rows() == n_ && m.cols() == n_ && static_cast<std::size_t>(m.nonZeros()) == inner_.size() &&
@@ -763,18 +857,19 @@ class SparseCholesky {
           "refactorize requires the same sparsity pattern as the original matrix; "
           "create a new factorization with cholesky() instead");
     }
-    const Sparse mat = m;
+    const SpMat<T> mat = m;
     factorize_checked(mat, shift.value_or(shift_));
   }
 
-  py::array_t<double> solve(const py::array_t<double, py::array::forcecast> &b) const {
-    std::unique_ptr<RowMatrix> owned_b;
-    const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
+  py::array_t<T> solve(const py::array &b_in) const {
+    const ArrayIn<T> b = rhs_array<T>(b_in);
+    std::unique_ptr<RowMat<T>> owned_b;
+    const Eigen::Ref<const RowMat<T>> rhs = dense_row_ref(b, "b", owned_b);
     if (rhs.rows() != n_) {
       throw py::value_error("factorized matrix and rhs shape mismatch");
     }
-    py::array_t<double> out = make_output_array(rhs.rows(), rhs.cols());
-    double *out_ptr = out.mutable_data();
+    py::array_t<T> out = make_output_array<T>(rhs.rows(), rhs.cols());
+    T *out_ptr = out.mutable_data();
     {
       py::gil_scoped_release release;
       backend_->solve_into(rhs, out_ptr);
@@ -806,7 +901,29 @@ class SparseCholesky {
   double shift() const { return shift_; }
 
  private:
-  void factorize_checked(const Sparse &mat, double shift) {
+  // Only one triangle is read, so a complex matrix that is symmetric rather than Hermitian (common
+  // in wave problems with absorbing boundaries) would be factored as some other matrix. Its
+  // diagonal gives it away: a Hermitian diagonal is real.
+  static void check_hermitian_diagonal(const SpMat<T> &mat) {
+    if constexpr (is_complex_v<T>) {
+      double re = 0.0, im = 0.0;
+      for (Eigen::Index j = 0; j < mat.outerSize(); ++j) {
+        for (typename SpMat<T>::InnerIterator it(mat, j); it; ++it) {
+          if (it.row() != j) continue;
+          re = std::max(re, std::abs(it.value().real()));
+          im = std::max(im, std::abs(it.value().imag()));
+        }
+      }
+      if (im > 1e-12 * re) {
+        throw py::value_error(
+            "a complex matrix must be Hermitian for cholesky, but its diagonal has imaginary parts; "
+            "for a complex symmetric (non-Hermitian) matrix use solve(method='lu') or factorize()");
+      }
+    }
+  }
+
+  void factorize_checked(const SpMat<T> &mat, double shift) {
+    check_hermitian_diagonal(mat);
     {
       py::gil_scoped_release release;
       backend_->factorize(mat, shift);
@@ -819,7 +936,7 @@ class SparseCholesky {
     }
   }
 
-  std::unique_ptr<CholeskyBackend> backend_;
+  std::unique_ptr<CholeskyBackend<T>> backend_;
   std::vector<int> outer_;
   std::vector<int> inner_;
   Eigen::Index n_ = 0;
@@ -836,7 +953,8 @@ class SparseCholesky {
 // iteratively so long augmenting paths cannot overflow the stack. Column positions k are visited
 // in order; column order[k] of `a` is matched to row result[k], or -1 if the matrix is
 // structurally rank deficient there.
-static std::vector<int> match_columns_to_rows(const Sparse &a, const std::vector<int> &order) {
+template <typename T>
+static std::vector<int> match_columns_to_rows(const SpMat<T> &a, const std::vector<int> &order) {
   const int n = static_cast<int>(a.cols());
   const int m = static_cast<int>(a.rows());
   const int *outer = a.outerIndexPtr();
@@ -905,9 +1023,10 @@ static std::vector<int> match_columns_to_rows(const Sparse &a, const std::vector
 // COLAMD order here and the rows permuted so that each column k sits on a row that really has an
 // entry in it, then SparseQR runs with natural ordering on the permuted copy. R then has exactly
 // the structure of the Cholesky factor of P^T A^T A P.
+template <typename T>
 class LeastSquaresQR {
  public:
-  explicit LeastSquaresQR(const Sparse &s) : rows_(static_cast<int>(s.rows())), cols_(static_cast<int>(s.cols())) {
+  explicit LeastSquaresQR(const SpMat<T> &s) : rows_(static_cast<int>(s.rows())), cols_(static_cast<int>(s.cols())) {
     const int m = rows_;
     const int n = cols_;
     Eigen::PermutationMatrix<Eigen::Dynamic, Eigen::Dynamic, int> perm;
@@ -927,7 +1046,7 @@ class LeastSquaresQR {
     // Rows not used by the matching go after the matched ones, by their leftmost column.
     std::vector<int> leftmost(m, n);
     for (int k = 0; k < n; ++k) {
-      for (Sparse::InnerIterator it(s, col_order_[k]); it; ++it) {
+      for (typename SpMat<T>::InnerIterator it(s, col_order_[k]); it; ++it) {
         leftmost[it.row()] = std::min(leftmost[it.row()], k);
       }
     }
@@ -949,14 +1068,14 @@ class LeastSquaresQR {
 
     std::vector<int> new_row(m);
     for (int i = 0; i < m; ++i) new_row[row_order_[i]] = i;
-    std::vector<Eigen::Triplet<double, int>> entries;
+    std::vector<Eigen::Triplet<T, int>> entries;
     entries.reserve(static_cast<std::size_t>(s.nonZeros()));
     for (int k = 0; k < n; ++k) {
-      for (Sparse::InnerIterator it(s, col_order_[k]); it; ++it) {
+      for (typename SpMat<T>::InnerIterator it(s, col_order_[k]); it; ++it) {
         entries.emplace_back(new_row[it.row()], k, it.value());
       }
     }
-    Sparse permuted(m, n);
+    SpMat<T> permuted(m, n);
     permuted.setFromTriplets(entries.begin(), entries.end());
     permuted.makeCompressed();
     qr_.compute(permuted);
@@ -967,11 +1086,11 @@ class LeastSquaresQR {
   Eigen::Index factor_nnz() const { return qr_.matrixR().nonZeros(); }
 
   // b has rows_ rows (row-major); writes the cols_ x k solution, row-major, into out.
-  void solve_into(const Eigen::Ref<const RowMatrix> &b, double *out) const {
-    ColMatrix permuted(rows_, b.cols());
+  void solve_into(const Eigen::Ref<const RowMat<T>> &b, T *out) const {
+    ColMat<T> permuted(rows_, b.cols());
     for (int i = 0; i < rows_; ++i) permuted.row(i) = b.row(row_order_[i]);
-    const ColMatrix y = qr_.solve(permuted);
-    Eigen::Map<RowMatrix> x(out, cols_, b.cols());
+    const ColMat<T> y = qr_.solve(permuted);
+    Eigen::Map<RowMat<T>> x(out, cols_, b.cols());
     for (int k = 0; k < cols_; ++k) x.row(col_order_[k]) = y.row(k);
   }
 
@@ -980,15 +1099,17 @@ class LeastSquaresQR {
   int cols_;
   std::vector<int> col_order_;  // column k of the factored matrix is column col_order_[k] of s
   std::vector<int> row_order_;  // row i of the factored matrix is row row_order_[i] of s
-  Eigen::SparseQR<Sparse, Eigen::NaturalOrdering<int>> qr_;
+  Eigen::SparseQR<SpMat<T>, Eigen::NaturalOrdering<int>> qr_;
 };
 
 // Reusable solver for min ||A x - b||^2 + damp^2 ||x||^2 with a sparse A (m x n).
 //
-//   augmented: multifrontal LDL^T (threshold pivoting) of the symmetric indefinite system
-//              [[alpha I, A], [A^T, -(damp^2 / alpha) I]] [r / alpha; x] = [b; 0]
-//   normal:    simplicial LDL^T of A^T A + damp^2 I, solved against A^T b
+//   augmented: multifrontal LDL^H (threshold pivoting) of the Hermitian indefinite system
+//              [[alpha I, A], [A^H, -(damp^2 / alpha) I]] [r / alpha; x] = [b; 0]
+//   normal:    simplicial LDL^H of A^H A + damp^2 I, solved against A^H b
 //   qr:        sparse Householder QR of A (with damp I stacked below it when damp > 0)
+// (A^H = A^T for real A.)
+template <typename T>
 class SparseLeastSquares {
  public:
   SparseLeastSquares(py::object a, const std::string &method, double damp, double alpha)
@@ -1002,18 +1123,15 @@ class SparseLeastSquares {
     if (!(alpha >= 0.0) || !std::isfinite(alpha)) {
       throw py::value_error("alpha must be a finite, non-negative number (0 picks it automatically)");
     }
-    const auto view = map_sparse_csc(std::move(a));
+    const auto view = map_sparse_csc<T>(std::move(a));
     m_ = view->mat.rows();
     n_ = view->mat.cols();
-    const double *values = view->data.data();
-    for (Eigen::Index i = 0; i < view->mat.nonZeros(); ++i) {
-      if (!std::isfinite(values[i])) throw py::value_error("a contains non-finite values");
-    }
+    if (!all_finite(view->data.data(), view->mat.nonZeros())) throw py::value_error("a contains non-finite values");
     if (m_ == 0 || n_ == 0) return;  // the solution is x = 0
 
-    if (method_ == "augmented") backend_ = make_cholesky_backend("multifrontal", "amd");
-    if (method_ == "normal") backend_ = make_cholesky_backend("ldlt", "amd");
-    const Sparse mat = view->mat;
+    if (method_ == "augmented") backend_ = make_cholesky_backend<T>("multifrontal", "amd");
+    if (method_ == "normal") backend_ = make_cholesky_backend<T>("ldlt", "amd");
+    const SpMat<T> mat = view->mat;
     std::string failure;
     {
       py::gil_scoped_release release;
@@ -1024,29 +1142,30 @@ class SparseLeastSquares {
     if (!failure.empty()) raise_linalg_error(failure);
   }
 
-  py::array_t<double> solve(const py::array_t<double, py::array::forcecast> &b, bool refine) const {
-    std::unique_ptr<RowMatrix> owned_b;
-    const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
+  py::array_t<T> solve(const py::array &b_in, bool refine) const {
+    const ArrayIn<T> b = rhs_array<T>(b_in);
+    std::unique_ptr<RowMat<T>> owned_b;
+    const Eigen::Ref<const RowMat<T>> rhs = dense_row_ref(b, "b", owned_b);
     if (rhs.rows() != m_) {
       throw py::value_error("b must have " + std::to_string(m_) + " rows to match a");
     }
     const Eigen::Index k = rhs.cols();
-    py::array_t<double> out = make_output_array(n_, k);
-    double *out_ptr = out.mutable_data();
+    py::array_t<T> out = make_output_array<T>(n_, k);
+    T *out_ptr = out.mutable_data();
     if (m_ == 0 || n_ == 0) {
-      std::fill_n(out_ptr, n_ * k, 0.0);
+      std::fill_n(out_ptr, n_ * k, T(0));
       return out;
     }
     bool diverged = false;
     {
       py::gil_scoped_release release;
-      Eigen::Map<RowMatrix> x(out_ptr, n_, k);
+      Eigen::Map<RowMat<T>> x(out_ptr, n_, k);
       if (method_ == "augmented") {
         diverged = solve_augmented(rhs, x, refine);
       } else if (method_ == "normal") {
         diverged = solve_normal(rhs, x, refine);
       } else if (damp_ > 0.0) {
-        RowMatrix stacked = RowMatrix::Zero(m_ + n_, k);
+        RowMat<T> stacked = RowMat<T>::Zero(m_ + n_, k);
         stacked.topRows(m_) = rhs;
         qr_->solve_into(stacked, out_ptr);
       } else {
@@ -1086,7 +1205,7 @@ class SparseLeastSquares {
   static constexpr int kMaxRefineSteps = 10;
   static constexpr double kDivergedCorrection = 0.1;
 
-  static double relative_correction(const RowMatrix &d, const Eigen::Ref<const RowMatrix> &x) {
+  static double relative_correction(const RowMat<T> &d, const Eigen::Ref<const RowMat<T>> &x) {
     double c = 0.0;
     for (Eigen::Index j = 0; j < x.cols(); ++j) {
       const double dn = d.col(j).norm();
@@ -1100,9 +1219,9 @@ class SparseLeastSquares {
   // Runs the refinement loop on z (the full unknown); `residual` fills r = rhs - M z and `xpart`
   // selects the x block of a vector. Returns true if the first correction shows divergence.
   template <typename Residual, typename XPart>
-  bool refine_loop(RowMatrix &z, const Residual &residual, const XPart &xpart) const {
-    RowMatrix r(z.rows(), z.cols());
-    RowMatrix d(z.rows(), z.cols());
+  bool refine_loop(RowMat<T> &z, const Residual &residual, const XPart &xpart) const {
+    RowMat<T> r(z.rows(), z.cols());
+    RowMat<T> d(z.rows(), z.cols());
     double previous = std::numeric_limits<double>::infinity();
     for (int step = 0; step < kMaxRefineSteps; ++step) {
       residual(z, r);
@@ -1117,76 +1236,76 @@ class SparseLeastSquares {
     return false;
   }
 
-  bool solve_augmented(const Eigen::Ref<const RowMatrix> &b, Eigen::Map<RowMatrix> &x, bool refine) const {
+  bool solve_augmented(const Eigen::Ref<const RowMat<T>> &b, Eigen::Map<RowMat<T>> &x, bool refine) const {
     const Eigen::Index m = m_;
     const Eigen::Index n = n_;
     const Eigen::Index k = b.cols();
-    RowMatrix rhs = RowMatrix::Zero(m + n, k);
+    RowMat<T> rhs = RowMat<T>::Zero(m + n, k);
     rhs.topRows(m) = b;
-    RowMatrix z(m + n, k);
+    RowMat<T> z(m + n, k);
     backend_->solve_into(rhs, z.data());
     bool diverged = false;
     if (refine) {
       const double lower_right = (damp_ * damp_) / alpha_;
-      // r = [b; 0] - [[alpha I, A], [A^T, -(damp^2/alpha) I]] [s; x]
-      const auto residual = [&](const RowMatrix &zz, RowMatrix &r) {
+      // r = [b; 0] - [[alpha I, A], [A^H, -(damp^2/alpha) I]] [s; x]
+      const auto residual = [&](const RowMat<T> &zz, RowMat<T> &r) {
         r.topRows(m) = b - alpha_ * zz.topRows(m) - mat_ * zz.bottomRows(n);
         r.bottomRows(n) = lower_right * zz.bottomRows(n) - at_ * zz.topRows(m);
       };
-      const auto xpart = [&](const RowMatrix &v) { return v.bottomRows(n); };
+      const auto xpart = [&](const RowMat<T> &v) { return v.bottomRows(n); };
       diverged = refine_loop(z, residual, xpart);
     }
     x = z.bottomRows(n);
     return diverged;
   }
 
-  bool solve_normal(const Eigen::Ref<const RowMatrix> &b, Eigen::Map<RowMatrix> &x, bool refine) const {
-    const RowMatrix atb = at_ * b;
-    RowMatrix z(n_, b.cols());
+  bool solve_normal(const Eigen::Ref<const RowMat<T>> &b, Eigen::Map<RowMat<T>> &x, bool refine) const {
+    const RowMat<T> atb = at_ * b;
+    RowMat<T> z(n_, b.cols());
     backend_->solve_into(atb, z.data());
     bool diverged = false;
     if (refine) {
-      // r = A^T (b - A x) - damp^2 x: the residual of the normal equations computed from A itself,
-      // never from the rounded A^T A.
+      // r = A^H (b - A x) - damp^2 x: the residual of the normal equations computed from A itself,
+      // never from the rounded A^H A.
       const double d2 = damp_ * damp_;
-      const auto residual = [&](const RowMatrix &zz, RowMatrix &r) {
-        const RowMatrix res = b - mat_ * zz;
+      const auto residual = [&](const RowMat<T> &zz, RowMat<T> &r) {
+        const RowMat<T> res = b - mat_ * zz;
         r = at_ * res - d2 * zz;
       };
-      const auto xpart = [](const RowMatrix &v) -> const RowMatrix & { return v; };
+      const auto xpart = [](const RowMat<T> &v) -> const RowMat<T> & { return v; };
       diverged = refine_loop(z, residual, xpart);
     }
     x = z;
     return diverged;
   }
 
-  static double max_abs(const Sparse &a) {
+  static double max_abs(const SpMat<T> &a) {
     double v = 0.0;
-    for (Eigen::Index i = 0; i < a.nonZeros(); ++i) v = std::max(v, std::abs(a.valuePtr()[i]));
+    for (Eigen::Index i = 0; i < a.nonZeros(); ++i) v = std::max(v, static_cast<double>(std::abs(a.valuePtr()[i])));
     return v;
   }
 
-  std::string factor_augmented(const Sparse &a, double alpha) {
+  std::string factor_augmented(const SpMat<T> &a, double alpha) {
     alpha_ = alpha > 0.0 ? alpha : default_alpha(a);
     const int m = static_cast<int>(m_);
     const int n = static_cast<int>(n_);
     mat_ = a;
-    at_ = a.transpose();  // column i is row i of A, row indices sorted
-    const Sparse &at = at_;
+    at_ = a.adjoint();  // column i is row i of A, conjugated, row indices sorted
+    const SpMat<T> &at = at_;
     // Lower triangle of the augmented matrix, built column by column.
     const Eigen::Index nnz = m_ + at.nonZeros() + n_;
     if (nnz > std::numeric_limits<int>::max()) return "augmented system exceeds the 32-bit index range";
-    Sparse k(m + n, m + n);
+    SpMat<T> k(m + n, m + n);
     k.resizeNonZeros(nnz);
     int *outer = k.outerIndexPtr();
     int *inner = k.innerIndexPtr();
-    double *val = k.valuePtr();
+    T *val = k.valuePtr();
     int pos = 0;
     for (int i = 0; i < m; ++i) {
       outer[i] = pos;
       inner[pos] = i;
       val[pos++] = alpha_;
-      for (Sparse::InnerIterator it(at, i); it; ++it) {
+      for (typename SpMat<T>::InnerIterator it(at, i); it; ++it) {
         inner[pos] = m + static_cast<int>(it.row());
         val[pos++] = it.value();
       }
@@ -1219,15 +1338,15 @@ class SparseLeastSquares {
   // the multifrontal factorization keeps its fill-reducing order (a small alpha near sigma_min
   // conditions the system better but forces 2x2 and delayed pivots: 10-13x more fill measured).
   // The accuracy a small alpha would give is recovered by iterative refinement instead.
-  static double default_alpha(const Sparse &a) {
+  static double default_alpha(const SpMat<T> &a) {
     const double v = max_abs(a);
     return v > 0.0 ? v : 1.0;
   }
 
-  std::string factor_normal(const Sparse &a) {
+  std::string factor_normal(const SpMat<T> &a) {
     mat_ = a;
-    at_ = a.transpose();
-    Sparse ata = at_ * a;
+    at_ = a.adjoint();
+    SpMat<T> ata = at_ * a;
     ata.makeCompressed();
     backend_->analyze(ata);
     backend_->factorize(ata, damp_ * damp_);
@@ -1238,33 +1357,33 @@ class SparseLeastSquares {
     // For a positive definite matrix every LDL^T pivot lies between its extreme eigenvalues, so
     // a pivot ratio below eps proves cond(A^T A + damp^2 I) > 1/eps: the normal equations cannot
     // give a single correct digit, so refuse rather than return noise.
-    const Sparse d = backend_->factor_D();
-    const Vector diag = d.diagonal();
+    const SpMat<T> d = backend_->factor_D();
+    const Vector diag = d.diagonal().real();
     const double dmax = diag.maxCoeff();
     const double dmin = diag.minCoeff();
     if (!(dmin > std::numeric_limits<double>::epsilon() * dmax)) return msg;
     return {};
   }
 
-  std::string factor_qr(const Sparse &a) {
+  std::string factor_qr(const SpMat<T> &a) {
     if (damp_ > 0.0) {
       // [A; damp I]: each column gets one extra entry in row m + j.
-      Sparse stacked(m_ + n_, n_);
+      SpMat<T> stacked(m_ + n_, n_);
       stacked.reserve(column_counts(a, 1));
       for (Eigen::Index j = 0; j < n_; ++j) {
-        for (Sparse::InnerIterator it(a, j); it; ++it) stacked.insert(it.row(), j) = it.value();
-        stacked.insert(m_ + j, j) = damp_;
+        for (typename SpMat<T>::InnerIterator it(a, j); it; ++it) stacked.insert(it.row(), j) = it.value();
+        stacked.insert(m_ + j, j) = T(damp_);
       }
       stacked.makeCompressed();
-      qr_ = std::make_unique<LeastSquaresQR>(stacked);
+      qr_ = std::make_unique<LeastSquaresQR<T>>(stacked);
     } else {
-      qr_ = std::make_unique<LeastSquaresQR>(a);
+      qr_ = std::make_unique<LeastSquaresQR<T>>(a);
     }
     if (!qr_->ok()) return "sparse QR factorization failed";
     return {};
   }
 
-  static Eigen::VectorXi column_counts(const Sparse &a, int extra) {
+  static Eigen::VectorXi column_counts(const SpMat<T> &a, int extra) {
     Eigen::VectorXi c(a.cols());
     for (Eigen::Index j = 0; j < a.cols(); ++j) {
       c[j] = a.outerIndexPtr()[j + 1] - a.outerIndexPtr()[j] + extra;
@@ -1277,48 +1396,52 @@ class SparseLeastSquares {
   double alpha_ = 0.0;
   Eigen::Index m_ = 0;
   Eigen::Index n_ = 0;
-  std::unique_ptr<CholeskyBackend> backend_;  // augmented, normal
-  Sparse mat_;                                // augmented, normal: A, for refinement residuals
-  Sparse at_;                                 // augmented, normal: A^T
-  std::unique_ptr<LeastSquaresQR> qr_;        // qr
+  std::unique_ptr<CholeskyBackend<T>> backend_;  // augmented, normal
+  SpMat<T> mat_;                                 // augmented, normal: A, for refinement residuals
+  SpMat<T> at_;                                  // augmented, normal: A^H
+  std::unique_ptr<LeastSquaresQR<T>> qr_;        // qr
 };
 
 // ---------------------------------------------------------------------------------------------
 // Sparse symmetric eigenproblems (eigsh): thick-restart Lanczos with a spectral transformation
 // ---------------------------------------------------------------------------------------------
 
-// y = A x for a symmetric CSC matrix, gathered row by row (column j of A is row j).
-static void symmetric_matvec(const Sparse &a, const double *x, double *y) {
+// y = A x for a symmetric (Hermitian) CSC matrix, gathered row by row: row j of A is column j,
+// conjugated.
+template <typename T>
+static void symmetric_matvec(const SpMat<T> &a, const T *x, T *y) {
   const int *ptr = a.outerIndexPtr();
   const int *idx = a.innerIndexPtr();
-  const double *val = a.valuePtr();
+  const T *val = a.valuePtr();
   const Eigen::Index n = a.cols();
   for (Eigen::Index j = 0; j < n; ++j) {
-    double acc = 0.0;
-    for (int q = ptr[j]; q < ptr[j + 1]; ++q) acc += val[q] * x[idx[q]];
+    T acc(0);
+    for (int q = ptr[j]; q < ptr[j + 1]; ++q) acc += mul(conj_of(val[q]), x[idx[q]]);
     y[j] = acc;
   }
 }
 
-static Sparse symmetric_sparse_input(py::object obj, const char *name) {
-  const auto view = map_sparse_csc(std::move(obj));
+// `obj` is a canonical SciPy CSC matrix (scipy_compressed).
+template <typename T>
+static SpMat<T> symmetric_sparse_input(py::object obj, const char *name) {
+  const auto view = csc_view<T>(std::move(obj));
   if (view->mat.rows() != view->mat.cols()) {
     throw py::value_error(std::string(name) + " must be a square sparse matrix");
   }
-  Sparse mat = view->mat;
+  SpMat<T> mat = view->mat;
   mat.makeCompressed();
   const Eigen::Index nnz = mat.nonZeros();
   if (nnz == 0) return mat;
-  const Eigen::Map<const Vector> values(mat.valuePtr(), nnz);
+  const Eigen::Map<const Vec<T>> values(mat.valuePtr(), nnz);
   if (!values.allFinite()) throw py::value_error(std::string(name) + " contains non-finite values");
   // Lanczos multiplies by the whole matrix while the LDL^T factorization reads only its lower
   // triangle, so a nonsymmetric input would give silently inconsistent results.
-  const Sparse diff = mat - Sparse(mat.transpose());
-  const double asym = diff.nonZeros() ? Eigen::Map<const Vector>(diff.valuePtr(), diff.nonZeros()).cwiseAbs().maxCoeff()
+  const SpMat<T> diff = mat - SpMat<T>(mat.adjoint());
+  const double asym = diff.nonZeros() ? Eigen::Map<const Vec<T>>(diff.valuePtr(), diff.nonZeros()).cwiseAbs().maxCoeff()
                                       : 0.0;
   if (asym > 1e-10 * values.cwiseAbs().maxCoeff()) {
-    throw py::value_error(std::string(name) +
-                          " must be symmetric (eigsh multiplies by the full matrix; pass both triangles)");
+    throw py::value_error(std::string(name) + (is_complex_v<T> ? " must be Hermitian" : " must be symmetric") +
+                          " (eigsh multiplies by the full matrix; pass both triangles)");
   }
   return mat;
 }
@@ -1351,9 +1474,10 @@ static std::vector<Eigen::Index> ritz_preference(const Vector &theta, const std:
   return order;
 }
 
+template <typename T>
 struct LanczosOutput {
-  Vector theta;       // the k wanted Ritz values, in preference order
-  ColMatrix vectors;  // their Ritz vectors (n x k), B-orthonormal; empty unless requested
+  Vector theta;      // the k wanted Ritz values, in preference order
+  ColMat<T> vectors;  // their Ritz vectors (n x k), B-orthonormal; empty unless requested
   Eigen::Index nconv = 0;
   Eigen::Index restarts = 0;
   Eigen::Index op_applications = 0;
@@ -1362,7 +1486,9 @@ struct LanczosOutput {
 };
 
 // Thick-restart Lanczos (Wu & Simon) with full B-orthogonalization, for an operator OP that is
-// self-adjoint in the inner product <x, y> = x^T B y (B = I unless `generalized`).
+// self-adjoint in the inner product <x, y> = x^H B y (B = I unless `generalized`). The basis is
+// complex for complex T, but the projected matrix H stays real: its diagonal x^H OP x is real for
+// a self-adjoint OP, and the off-diagonal entries are norms.
 //
 //   op(v, bv, out):  out = OP v, given v and B v
 //   bop(x, out):     out = B x (only called when `generalized`)
@@ -1371,38 +1497,45 @@ struct LanczosOutput {
 // restart) is the projected matrix V^T B OP V, and OP V = V H + beta v_m e_m^T up to rounding. After each cycle the `keep` most wanted Ritz vectors
 // and the residual direction v_m become the new basis, which turns H into an arrowhead matrix;
 // Lanczos then continues from there. A Ritz pair (theta, V y) has residual norm |beta y_m|.
-template <typename Op, typename BOp>
-static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen::Index m, const std::string &which,
-                                           double tol, Eigen::Index maxiter, Vector start, bool transformed,
-                                           bool generalized, bool want_vectors, Op &&op, BOp &&bop) {
+template <typename T, typename Op, typename BOp>
+static LanczosOutput<T> thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen::Index m, const std::string &which,
+                                              double tol, Eigen::Index maxiter, Vec<T> start, bool transformed,
+                                              bool generalized, bool want_vectors, Op &&op, BOp &&bop) {
   using Index = Eigen::Index;
   const double eps = std::numeric_limits<double>::epsilon();
   const double eps23 = std::pow(eps, 2.0 / 3.0);
   if (!(tol > 0.0)) tol = eps;
 
-  LanczosOutput out;
-  ColMatrix V(n, m + 1);
-  ColMatrix BV(generalized ? n : 0, generalized ? m + 1 : 0);
-  Vector w(n), bw(generalized ? n : 0), coef(m + 1), pass(m + 1);
+  LanczosOutput<T> out;
+  ColMat<T> V(n, m + 1);
+  ColMat<T> BV(generalized ? n : 0, generalized ? m + 1 : 0);
+  Vec<T> w(n), bw(generalized ? n : 0), coef(m + 1), pass(m + 1);
   ColMatrix H = ColMatrix::Zero(m, m);
   std::mt19937_64 rng(0x5eed1234abcdULL);
   std::uniform_real_distribution<double> uniform(-1.0, 1.0);
-  auto randomize = [&](Vector &x) {
-    for (Index i = 0; i < n; ++i) x[i] = uniform(rng);
+  auto randomize = [&](Vec<T> &x) {
+    for (Index i = 0; i < n; ++i) {
+      if constexpr (is_complex_v<T>) {
+        const double re = uniform(rng);
+        x[i] = T(re, uniform(rng));
+      } else {
+        x[i] = uniform(rng);
+      }
+    }
   };
 
   // Iterated classical Gram-Schmidt (DGKS) of x against the first `cols` basis vectors in the B
-  // inner product (coefficients B V^T x need no product with B). Adds the coefficients to `acc`
+  // inner product (coefficients (B V)^H x need no product with B). Adds the coefficients to `acc`
   // if given. Returns false when x is numerically in their span.
-  auto orthogonalize = [&](Index cols, Vector &x, Vector *acc) -> bool {
+  auto orthogonalize = [&](Index cols, Vec<T> &x, Vec<T> *acc) -> bool {
     double before = x.norm();
     if (!(before > 0.0)) return false;
     if (cols == 0) return true;
     for (int it = 0; it < 4; ++it) {
       if (generalized) {
-        pass.head(cols).noalias() = BV.leftCols(cols).transpose() * x;
+        pass.head(cols).noalias() = BV.leftCols(cols).adjoint() * x;
       } else {
-        pass.head(cols).noalias() = V.leftCols(cols).transpose() * x;
+        pass.head(cols).noalias() = V.leftCols(cols).adjoint() * x;
       }
       x.noalias() -= V.leftCols(cols) * pass.head(cols);
       if (acc) acc->head(cols) += pass.head(cols);
@@ -1415,12 +1548,12 @@ static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen
   };
 
   // Store x / ||x||_B as basis vector j; returns ||x||_B (0 if x has no B-norm).
-  auto store = [&](Index j, Vector &x) -> double {
+  auto store = [&](Index j, Vec<T> &x) -> double {
     double norm = 0.0;
     if (generalized) {
       bop(x.data(), bw.data());
-      const double sq = x.dot(bw);
-      // Rounding can make x^T M x slightly negative for x in the null space of a semidefinite M;
+      const double sq = Eigen::numext::real(x.dot(bw));  // x^H M x
+      // Rounding can make x^H M x slightly negative for x in the null space of a semidefinite M;
       // clearly negative means M is indefinite, which would silently give wrong eigenvalues.
       if (sq < -std::sqrt(eps) * x.norm() * bw.norm()) out.b_indefinite = true;
       if (!(sq > 0.0)) return 0.0;
@@ -1449,9 +1582,9 @@ static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen
   {
     w = start;
     if (transformed && w.norm() > 0.0) {
-      Vector bs(generalized ? n : 0);
+      Vec<T> bs(generalized ? n : 0);
       if (generalized) bop(w.data(), bs.data());
-      Vector y(n);
+      Vec<T> y(n);
       op(w.data(), generalized ? bs.data() : w.data(), y.data());
       ++out.op_applications;
       w = y;
@@ -1477,7 +1610,7 @@ static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen
       // Only alpha_j enters H. The other coefficients equal the arrowhead (j == l) or tridiagonal
       // entries already in H, or are rounding noise; putting them back would re-couple converged
       // Ritz vectors at the eps * ||OP|| level every cycle and stall the residual estimates there.
-      H(j, j) = coef[j];
+      H(j, j) = Eigen::numext::real(coef[j]);
       beta = independent ? store(j + 1, w) : 0.0;
       if (!(beta > 0.0)) {
         // Invariant subspace: continue with a new direction, decoupled from the basis (beta = 0).
@@ -1531,14 +1664,14 @@ static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen
     Index keep = k + std::min(nconv, (m - k) / 2);
     if (k == 1) keep = std::max(keep, m >= 6 ? m / 2 : (m > 3 ? Index(2) : Index(1)));
     keep = std::min(keep, m - 1);
-    ColMatrix ysel(m, keep);
-    for (Index c = 0; c < keep; ++c) ysel.col(c) = Y.col(pref[static_cast<std::size_t>(c)]);
+    ColMat<T> ysel(m, keep);  // real Ritz coefficients, in the basis's scalar type for the products
+    for (Index c = 0; c < keep; ++c) ysel.col(c) = Y.col(pref[static_cast<std::size_t>(c)]).template cast<T>();
     {
-      const ColMatrix vk = V.leftCols(m) * ysel;
+      const ColMat<T> vk = V.leftCols(m) * ysel;
       V.leftCols(keep) = vk;
       V.col(keep) = V.col(m);
       if (generalized) {
-        const ColMatrix bvk = BV.leftCols(m) * ysel;
+        const ColMat<T> bvk = BV.leftCols(m) * ysel;
         BV.leftCols(keep) = bvk;
         BV.col(keep) = BV.col(m);
       }
@@ -1546,43 +1679,41 @@ static LanczosOutput thick_restart_lanczos(Eigen::Index n, Eigen::Index k, Eigen
     H.setZero();
     for (Index c = 0; c < keep; ++c) {
       H(c, c) = theta[pref[static_cast<std::size_t>(c)]];
-      H(c, keep) = H(keep, c) = beta * ysel(m - 1, c);
+      H(c, keep) = H(keep, c) = beta * Eigen::numext::real(ysel(m - 1, c));
     }
     l = keep;
   }
 
   out.theta.resize(k);
-  ColMatrix ywant(m, k);
+  ColMat<T> ywant(m, k);
   for (Index c = 0; c < k; ++c) {
     const Index i = pref[static_cast<std::size_t>(c)];
     out.theta[c] = theta[i];
-    ywant.col(c) = Y.col(i);
+    ywant.col(c) = Y.col(i).template cast<T>();
   }
   if (want_vectors) out.vectors = V.leftCols(m) * ywant;
   return out;
 }
 
 // eigsh(A, k, M, sigma, which, ...): k eigenpairs of A x = lambda M x (M = I if None), A and M
-// symmetric, M positive definite. Lanczos runs on
+// symmetric (Hermitian for complex T), M positive definite. Lanczos runs on
 //   M None, sigma None:  OP = A                        (theta = lambda)
 //   M None, sigma:       OP = (A - sigma I)^-1         (theta = 1 / (lambda - sigma))
 //   M,      sigma None:  OP = M^-1 A,       B = M      (theta = lambda)
 //   M,      sigma:       OP = (A - sigma M)^-1 M, B = M (theta = 1 / (lambda - sigma))
 // with `which` applied to theta, as in SciPy/ARPACK.
-static py::object core_eigsh(py::object a, py::object m_obj, std::optional<double> sigma, Eigen::Index k,
-                             const std::string &which, std::optional<py::array_t<double, py::array::forcecast>> v0,
-                             Eigen::Index ncv, Eigen::Index maxiter, double tol, bool return_eigenvectors) {
-  if (which != "LM" && which != "SM" && which != "LA" && which != "SA" && which != "BE") {
-    throw py::value_error("which must be one of: LM, SM, LA, SA, BE");
-  }
-  const Sparse A = symmetric_sparse_input(std::move(a), "a");
+template <typename T>
+static py::object eigsh_impl(py::object a, py::object m_obj, std::optional<double> sigma, Eigen::Index k,
+                             const std::string &which, std::optional<py::array> v0, Eigen::Index ncv,
+                             Eigen::Index maxiter, double tol, bool return_eigenvectors) {
+  const SpMat<T> A = symmetric_sparse_input<T>(std::move(a), "a");
   const Eigen::Index n = A.rows();
   const bool generalized = !m_obj.is_none();
-  Sparse M;
+  SpMat<T> M;
   if (generalized) {
-    M = symmetric_sparse_input(std::move(m_obj), "M");
+    M = symmetric_sparse_input<T>(std::move(m_obj), "M");
     if (M.rows() != n) throw py::value_error("M must have the same shape as a");
-    if (n > 0 && M.diagonal().minCoeff() < 0.0) {
+    if (n > 0 && M.diagonal().real().minCoeff() < 0.0) {
       raise_linalg_error("M must be positive (semi)definite, but it has a negative diagonal entry");
     }
   }
@@ -1597,32 +1728,39 @@ static py::object core_eigsh(py::object a, py::object m_obj, std::optional<doubl
   if (!std::isfinite(tol) || tol < 0.0) throw py::value_error("tol must be finite and non-negative");
   if (sigma && !std::isfinite(*sigma)) throw py::value_error("sigma must be finite");
 
-  Vector start(n);
+  Vec<T> start(n);
   if (v0) {
-    const auto &arr = *v0;
+    const ArrayIn<T> arr = rhs_array<T>(*v0, "v0");
     if (arr.ndim() != 1 || arr.shape(0) != n) throw py::value_error("v0 must have shape (n,)");
-    std::copy(arr.data(), arr.data() + n, start.data());
+    for (Eigen::Index i = 0; i < n; ++i) start[i] = arr.at(i);
     if (!start.allFinite()) throw py::value_error("v0 contains non-finite values");
   } else {
     std::mt19937_64 rng(0x9e3779b97f4a7c15ULL);
     std::uniform_real_distribution<double> uniform(-1.0, 1.0);
-    for (Eigen::Index i = 0; i < n; ++i) start[i] = uniform(rng);
+    for (Eigen::Index i = 0; i < n; ++i) {
+      if constexpr (is_complex_v<T>) {
+        const double re = uniform(rng);
+        start[i] = T(re, uniform(rng));
+      } else {
+        start[i] = uniform(rng);
+      }
+    }
   }
 
   // Factorization for the transformation: A - sigma M (or A - sigma I), or M itself.
-  std::unique_ptr<CholeskyBackend> solver;
+  std::unique_ptr<CholeskyBackend<T>> solver;
   const bool transformed = sigma.has_value() || generalized;
   if (sigma || generalized) {
-    Sparse target;
+    SpMat<T> target;
     if (sigma) {
-      Sparse shift = generalized ? M : Sparse(n, n);
+      SpMat<T> shift = generalized ? M : SpMat<T>(n, n);
       if (!generalized) shift.setIdentity();
-      target = A - *sigma * shift;
+      target = A - T(*sigma) * shift;
     } else {
       target = M;
     }
     target.makeCompressed();
-    solver = std::make_unique<MultifrontalBackend<Eigen::AMDOrdering<int>>>();
+    solver = std::make_unique<MultifrontalBackend<T, Eigen::AMDOrdering<int>>>();
     {
       py::gil_scoped_release release;
       solver->analyze(target);
@@ -1639,11 +1777,9 @@ static py::object core_eigsh(py::object a, py::object m_obj, std::optional<doubl
     }
   }
 
-  auto solve = [&](const double *rhs, double *x) {
-    solver->solve_into(Eigen::Map<const RowMatrix>(rhs, n, 1), x);
-  };
-  Vector scratch(n);
-  auto op = [&](const double *v, const double *bv, double *y) {
+  auto solve = [&](const T *rhs, T *x) { solver->solve_into(Eigen::Map<const RowMat<T>>(rhs, n, 1), x); };
+  Vec<T> scratch(n);
+  auto op = [&](const T *v, const T *bv, T *y) {
     if (sigma) {
       solve(generalized ? bv : v, y);  // (A - sigma M)^-1 M v, with M v given
     } else if (generalized) {
@@ -1653,12 +1789,12 @@ static py::object core_eigsh(py::object a, py::object m_obj, std::optional<doubl
       symmetric_matvec(A, v, y);
     }
   };
-  auto bop = [&](const double *x, double *y) { symmetric_matvec(M, x, y); };
+  auto bop = [&](const T *x, T *y) { symmetric_matvec(M, x, y); };
 
-  LanczosOutput res;
+  LanczosOutput<T> res;
   {
     py::gil_scoped_release release;
-    res = thick_restart_lanczos(n, k, ncv, which, tol, maxiter, std::move(start), transformed, generalized,
+    res = thick_restart_lanczos<T>(n, k, ncv, which, tol, maxiter, std::move(start), transformed, generalized,
                                 return_eigenvectors, op, bop);
   }
   if (res.b_indefinite) {
@@ -1680,69 +1816,92 @@ static py::object core_eigsh(py::object a, py::object m_obj, std::optional<doubl
   Vector w(k);
   for (Eigen::Index c = 0; c < k; ++c) w[c] = lambda[order[static_cast<std::size_t>(c)]];
   if (!return_eigenvectors) return vector_to_numpy(w);
-  ColMatrix vecs(n, k);
+  ColMat<T> vecs(n, k);
   for (Eigen::Index c = 0; c < k; ++c) vecs.col(c) = res.vectors.col(order[static_cast<std::size_t>(c)]);
   return py::make_tuple(vector_to_numpy(w), assign_to_output(vecs));
+}
+
+static py::object core_eigsh(py::object a, py::object m_obj, std::optional<double> sigma, Eigen::Index k,
+                             const std::string &which, std::optional<py::array> v0, Eigen::Index ncv,
+                             Eigen::Index maxiter, double tol, bool return_eigenvectors) {
+  if (which != "LM" && which != "SM" && which != "LA" && which != "SA" && which != "BE") {
+    throw py::value_error("which must be one of: LM, SM, LA, SA, BE");
+  }
+  a = scipy_compressed(std::move(a), /*allow_csr=*/false);
+  if (!m_obj.is_none()) m_obj = scipy_compressed(std::move(m_obj), /*allow_csr=*/false);
+  // Complex if any input is: a real matrix pair with a complex start vector still has complex
+  // eigenvectors (a phase times the real ones).
+  const bool complex = dtype_is_complex(a) || (!m_obj.is_none() && dtype_is_complex(m_obj)) ||
+                       (v0 && v0->dtype().kind() == 'c');
+  if (complex) {
+    return eigsh_impl<cdouble>(std::move(a), std::move(m_obj), sigma, k, which, std::move(v0), ncv, maxiter, tol,
+                               return_eigenvectors);
+  }
+  return eigsh_impl<double>(std::move(a), std::move(m_obj), sigma, k, which, std::move(v0), ncv, maxiter, tol,
+                            return_eigenvectors);
 }
 
 // Sparse @ dense with a row-major right-hand side and result, so every nonzero A(i, j) touches a
 // contiguous row of k values: CSR gathers into output row i, CSC scatters from B row j. (Eigen's
 // generic sparse * dense kernel walks one column of B at a time, which strides through row-major
 // data; on large inputs that was up to ~30x slower than SciPy.)
-static void spmm_kernel(const CompressedView &a, const Eigen::Ref<const RowMatrix> &b, double *out) {
+template <typename T>
+static void spmm_kernel(const CompressedView<T> &a, const Eigen::Ref<const RowMat<T>> &b, T *out) {
   const Eigen::Index k = b.cols();
   const Eigen::Index ldb = b.outerStride();
   const int *ptr = a.indptr.data();
   const int *idx = a.indices.data();
-  const double *val = a.data.data();
-  const double *B = b.data();
+  const T *val = a.data.data();
+  const T *B = b.data();
 
   if (a.csr) {
     for (Eigen::Index i = 0; i < a.rows; ++i) {
-      double *o = out + i * k;
+      T *o = out + i * k;
       if (k == 1) {
-        double acc = 0.0;
-        for (int q = ptr[i]; q < ptr[i + 1]; ++q) acc += val[q] * B[static_cast<Eigen::Index>(idx[q]) * ldb];
+        T acc(0);
+        for (int q = ptr[i]; q < ptr[i + 1]; ++q) acc += mul(val[q], B[static_cast<Eigen::Index>(idx[q]) * ldb]);
         o[0] = acc;
         continue;
       }
-      std::fill_n(o, k, 0.0);
+      std::fill_n(o, k, T(0));
       for (int q = ptr[i]; q < ptr[i + 1]; ++q) {
-        const double v = val[q];
-        const double *bj = B + static_cast<Eigen::Index>(idx[q]) * ldb;
-        for (Eigen::Index c = 0; c < k; ++c) o[c] += v * bj[c];
+        const T v = val[q];
+        const T *bj = B + static_cast<Eigen::Index>(idx[q]) * ldb;
+        for (Eigen::Index c = 0; c < k; ++c) o[c] += mul(v, bj[c]);
       }
     }
     return;
   }
 
-  std::fill_n(out, static_cast<Eigen::Index>(a.rows) * k, 0.0);
+  std::fill_n(out, static_cast<Eigen::Index>(a.rows) * k, T(0));
   for (Eigen::Index j = 0; j < a.cols; ++j) {
-    const double *bj = B + j * ldb;
+    const T *bj = B + j * ldb;
     if (k == 1) {
-      const double bv = bj[0];
-      for (int q = ptr[j]; q < ptr[j + 1]; ++q) out[idx[q]] += val[q] * bv;
+      const T bv = bj[0];
+      for (int q = ptr[j]; q < ptr[j + 1]; ++q) out[idx[q]] += mul(val[q], bv);
       continue;
     }
     for (int q = ptr[j]; q < ptr[j + 1]; ++q) {
-      const double v = val[q];
-      double *o = out + static_cast<Eigen::Index>(idx[q]) * k;
-      for (Eigen::Index c = 0; c < k; ++c) o[c] += v * bj[c];
+      const T v = val[q];
+      T *o = out + static_cast<Eigen::Index>(idx[q]) * k;
+      for (Eigen::Index c = 0; c < k; ++c) o[c] += mul(v, bj[c]);
     }
   }
 }
 
-static py::array_t<double> core_spmm(py::object a, const py::array_t<double, py::array::forcecast> &b) {
-  const CompressedView sparse = map_sparse_compressed(std::move(a), /*allow_csr=*/true);
-  std::unique_ptr<RowMatrix> owned_b;
-  const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
+template <typename T>
+static py::array_t<T> spmm_impl(py::object a, const py::array &b_in) {
+  const CompressedView<T> sparse = compressed_view<T>(std::move(a));
+  const ArrayIn<T> b = rhs_array<T>(b_in);
+  std::unique_ptr<RowMat<T>> owned_b;
+  const Eigen::Ref<const RowMat<T>> rhs = dense_row_ref(b, "b", owned_b);
 
   if (sparse.cols != rhs.rows()) {
     throw py::value_error("spmm dimension mismatch");
   }
 
-  py::array_t<double> out = make_output_array(sparse.rows, rhs.cols());
-  double *out_ptr = out.mutable_data();
+  py::array_t<T> out = make_output_array<T>(sparse.rows, rhs.cols());
+  T *out_ptr = out.mutable_data();
   {
     py::gil_scoped_release release;
     spmm_kernel(sparse, rhs, out_ptr);
@@ -1750,9 +1909,17 @@ static py::array_t<double> core_spmm(py::object a, const py::array_t<double, py:
   return out;
 }
 
-static py::object core_spspmm(py::object a, py::object b) {
-  const auto sparse_a = map_sparse_csc(a);
-  const auto sparse_b = map_sparse_csc(b);
+// A complex b with a real sparse a is passed by the Python layer as interleaved real columns.
+static py::object core_spmm(py::object a, const py::array &b) {
+  a = scipy_compressed(std::move(a), /*allow_csr=*/true);
+  if (dtype_is_complex(a)) return spmm_impl<cdouble>(std::move(a), b);
+  return spmm_impl<double>(std::move(a), b);
+}
+
+template <typename T>
+static py::object spspmm_impl(py::object a, py::object b) {
+  const auto sparse_a = csc_view<T>(std::move(a));
+  const auto sparse_b = csc_view<T>(std::move(b));
 
   if (sparse_a->mat.cols() != sparse_b->mat.rows()) {
     throw py::value_error("spspmm dimension mismatch");
@@ -1760,14 +1927,22 @@ static py::object core_spspmm(py::object a, py::object b) {
 
   // Plain A * B uses Eigen's conservative product; (A * B).pruned() selects a separate, slower
   // product algorithm. Dropping exact zeros afterwards gives the same result.
-  Sparse out;
+  SpMat<T> out;
   {
     py::gil_scoped_release release;
     out = sparse_a->mat * sparse_b->mat;
-    out.prune(0.0);
+    out.prune(T(0));
     out.makeCompressed();
   }
-  return to_scipy_csc(out);
+  return to_scipy_csc<T>(out);
+}
+
+// The product is complex if either factor is (the real one is promoted, as in SciPy).
+static py::object core_spspmm(py::object a, py::object b) {
+  a = scipy_compressed(std::move(a), /*allow_csr=*/false);
+  b = scipy_compressed(std::move(b), /*allow_csr=*/false);
+  if (dtype_is_complex(a) || dtype_is_complex(b)) return spspmm_impl<cdouble>(std::move(a), std::move(b));
+  return spspmm_impl<double>(std::move(a), std::move(b));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1793,8 +1968,9 @@ static std::string format_sci(double value) {
   return os.str();
 }
 
-static double true_relative_residual(const Sparse &mat, const Eigen::VectorXd &b,
-                                     const Eigen::VectorXd &x) {
+// `mat` is a sparse matrix, or any operator with `mat * x` (the matrix-free complex MINRES).
+template <typename T, typename Mat>
+static double true_relative_residual(const Mat &mat, const Vec<T> &b, const Vec<T> &x) {
   const double bnorm = b.norm();
   const double rnorm = (b - mat * x).norm();
   return bnorm > 0.0 ? rnorm / bnorm : rnorm;
@@ -1808,11 +1984,11 @@ static double residual_limit(double tol) {
 
 constexpr int kMaxResidualRestarts = 5;
 
-template <typename Solver>
+template <typename T, typename Solver, typename Mat>
 static IterativeStats iterative_solve_checked(Solver &solver,
-                                              const Sparse &mat,
-                                              const Eigen::VectorXd &b,
-                                              Eigen::VectorXd &x,
+                                              const Mat &mat,
+                                              const Vec<T> &b,
+                                              Vec<T> &x,
                                               double tol,
                                               int maxiter,
                                               const std::string &name,
@@ -1851,7 +2027,7 @@ static IterativeStats iterative_solve_checked(Solver &solver,
     inner_tol = std::max(inner_tol * 0.5 * tol / st.residual, std::numeric_limits<double>::epsilon());
     solver.setTolerance(inner_tol);
     solver.setMaxIterations(std::min(maxiter - st.iterations, restart_budget));
-    const Eigen::VectorXd guess = x;
+    const Vec<T> guess = x;
     x = solver.solveWithGuess(b, guess);
     st.iterations += static_cast<int>(solver.iterations());
     st.error = solver.error();
@@ -1871,11 +2047,11 @@ static IterativeStats iterative_solve_checked(Solver &solver,
 }
 
 // Solves every column of `rhs` (writing into `out` when given) and returns the last column's stats.
-template <typename Solver>
+template <typename T, typename Solver, typename Mat>
 static IterativeStats run_iterative(Solver &solver,
-                                    const Sparse &mat,
-                                    const Eigen::Ref<const RowMatrix> &rhs,
-                                    Eigen::Map<RowMatrix> *out,
+                                    const Mat &mat,
+                                    const Eigen::Ref<const RowMat<T>> &rhs,
+                                    Eigen::Map<RowMat<T>> *out,
                                     double tol,
                                     int maxiter,
                                     const std::string &name,
@@ -1890,8 +2066,8 @@ static IterativeStats run_iterative(Solver &solver,
     throw std::runtime_error(name + " setup failed" + hint);
   }
   IterativeStats st;
-  Eigen::VectorXd b(mat.rows());
-  Eigen::VectorXd x(mat.rows());
+  Vec<T> b(mat.rows());
+  Vec<T> x(mat.rows());
   for (Eigen::Index col = 0; col < rhs.cols(); ++col) {
     b = rhs.col(col);
     st = iterative_solve_checked(solver, mat, b, x, tol, maxiter, name, hint);
@@ -1911,9 +2087,11 @@ static void check_ilu_parameters(int ilu_fill_factor, double ilu_drop_tol) {
   }
 }
 
-static IterativeStats run_conjugate_gradient(const Sparse &mat,
-                                             const Eigen::Ref<const RowMatrix> &rhs,
-                                             Eigen::Map<RowMatrix> *out,
+// For complex T, CG and MINRES need a Hermitian matrix and GMRES / BiCGSTAB any nonsingular one.
+template <typename T>
+static IterativeStats run_conjugate_gradient(const SpMat<T> &mat,
+                                             const Eigen::Ref<const RowMat<T>> &rhs,
+                                             Eigen::Map<RowMat<T>> *out,
                                              const std::string &preconditioner,
                                              double tol,
                                              int maxiter,
@@ -1922,11 +2100,11 @@ static IterativeStats run_conjugate_gradient(const Sparse &mat,
   constexpr int UpLo = Eigen::Lower | Eigen::Upper;
   const std::string name = "ConjugateGradient";
   if (preconditioner == "none") {
-    Eigen::ConjugateGradient<Sparse, UpLo, Eigen::IdentityPreconditioner> cg;
+    Eigen::ConjugateGradient<SpMat<T>, UpLo, Eigen::IdentityPreconditioner> cg;
     return run_iterative(cg, mat, rhs, out, tol, maxiter, name);
   }
   if (preconditioner == "jacobi") {
-    Eigen::ConjugateGradient<Sparse, UpLo, Eigen::DiagonalPreconditioner<double> > cg;
+    Eigen::ConjugateGradient<SpMat<T>, UpLo, Eigen::DiagonalPreconditioner<T> > cg;
     return run_iterative(cg, mat, rhs, out, tol, maxiter, name);
   }
   if (preconditioner == "ichol") {
@@ -1935,15 +2113,15 @@ static IterativeStats run_conjugate_gradient(const Sparse &mat,
     // diagonal shift if the factorization breaks down. We keep the matrix's own ordering: a
     // fill-reducing ordering such as AMD weakens zero-fill IC badly (on a 100x100 5-point
     // Laplacian, 154 CG iterations with AMD vs 77 in natural order, against 186 unpreconditioned).
-    Eigen::ConjugateGradient<
-        Sparse, UpLo, Eigen::IncompleteCholesky<double, Eigen::Lower, Eigen::NaturalOrdering<int> > >
+    Eigen::ConjugateGradient<SpMat<T>, UpLo,
+                             Eigen::IncompleteCholesky<T, Eigen::Lower, Eigen::NaturalOrdering<int> > >
         cg;
     return run_iterative(cg, mat, rhs, out, tol, maxiter, name);
   }
   if (preconditioner == "ilu") {
     check_ilu_parameters(ilu_fill_factor, ilu_drop_tol);
     // Deprecated for CG: IncompleteLUT is not symmetric, which breaks CG's assumptions.
-    Eigen::ConjugateGradient<Sparse, UpLo, Eigen::IncompleteLUT<double> > cg;
+    Eigen::ConjugateGradient<SpMat<T>, UpLo, Eigen::IncompleteLUT<T> > cg;
     cg.preconditioner().setFillfactor(ilu_fill_factor);
     cg.preconditioner().setDroptol(ilu_drop_tol);
     return run_iterative(cg, mat, rhs, out, tol, maxiter, name,
@@ -1997,9 +2175,159 @@ static IterativeStats run_minres(const Sparse &mat,
                         "(MINRES needs a symmetric positive definite preconditioner)");
 }
 
-static IterativeStats run_gmres(const Sparse &mat,
-                                const Eigen::Ref<const RowMatrix> &rhs,
-                                Eigen::Map<RowMatrix> *out,
+// The real embedding E = [[Re A, -Im A], [Im A, Re A]] of a complex matrix A, applied without
+// forming it: E [xr; xi] = [Re z; Im z] with z = A (xr + i xi), read straight from A's complex CSC
+// arrays. A product with E then costs one complex product; storing E would read four real
+// entries (and four indices) per complex one. It plugs into Eigen's iterative solvers as a
+// matrix-free operator (Eigen's "matrix-free solvers" pattern).
+class RealEmbedding;
+namespace Eigen {
+namespace internal {
+template <>
+struct traits<RealEmbedding> : public traits<Eigen::SparseMatrix<double>> {};
+}  // namespace internal
+}  // namespace Eigen
+
+class RealEmbedding : public Eigen::EigenBase<RealEmbedding> {
+ public:
+  using Scalar = double;
+  using RealScalar = double;
+  using StorageIndex = int;
+  enum { ColsAtCompileTime = Eigen::Dynamic, MaxColsAtCompileTime = Eigen::Dynamic, IsRowMajor = false };
+
+  explicit RealEmbedding(const SpMat<cdouble> &a) : a_(&a) {}
+  Eigen::Index rows() const { return 2 * a_->rows(); }
+  Eigen::Index cols() const { return 2 * a_->cols(); }
+  const SpMat<cdouble> &complex_matrix() const { return *a_; }
+
+  template <typename Rhs>
+  Eigen::Product<RealEmbedding, Rhs, Eigen::AliasFreeProduct> operator*(const Eigen::MatrixBase<Rhs> &x) const {
+    return Eigen::Product<RealEmbedding, Rhs, Eigen::AliasFreeProduct>(*this, x.derived());
+  }
+
+  // y += alpha E x, scattering column j of A times z_j = x[j] + i x[n + j].
+  void apply_add(const double *x, double *y, double alpha) const {
+    const SpMat<cdouble> &a = *a_;
+    const Eigen::Index m = a.rows();
+    const Eigen::Index n = a.cols();
+    const int *ap = a.outerIndexPtr();
+    const int *nz = a.innerNonZeroPtr();
+    const int *ai = a.innerIndexPtr();
+    const cdouble *ax = a.valuePtr();
+    double *yr = y;
+    double *yi = y + m;
+    for (Eigen::Index j = 0; j < n; ++j) {
+      const double zr = alpha * x[j], zi = alpha * x[n + j];
+      if (zr == 0.0 && zi == 0.0) continue;
+      const int end = nz ? ap[j] + nz[j] : ap[j + 1];
+      for (int q = ap[j]; q < end; ++q) {
+        const double vr = ax[q].real(), vi = ax[q].imag();
+        yr[ai[q]] += vr * zr - vi * zi;
+        yi[ai[q]] += vr * zi + vi * zr;
+      }
+    }
+  }
+
+ private:
+  const SpMat<cdouble> *a_;
+};
+
+namespace Eigen {
+namespace internal {
+template <typename Rhs>
+struct generic_product_impl<RealEmbedding, Rhs, SparseShape, DenseShape, GemvProduct>
+    : generic_product_impl_base<RealEmbedding, Rhs, generic_product_impl<RealEmbedding, Rhs>> {
+  template <typename Dest>
+  static void evalTo(Dest &dst, const RealEmbedding &lhs, const Rhs &rhs) {
+    dst.setZero();
+    scaleAndAddTo(dst, lhs, rhs, 1.0);
+  }
+  template <typename Dest>
+  static void scaleAndAddTo(Dest &dst, const RealEmbedding &lhs, const Rhs &rhs, const double &alpha) {
+    const Eigen::Ref<const Eigen::VectorXd> x(rhs);
+    Eigen::Ref<Eigen::VectorXd> y(dst);
+    lhs.apply_add(x.data(), y.data(), alpha);
+  }
+};
+}  // namespace internal
+}  // namespace Eigen
+
+// Jacobi for the embedding: 1 / |Re a_jj| on both halves (a Hermitian diagonal is real), the
+// positive definite scaling MINRES needs, as AbsDiagonalPreconditioner does for real matrices.
+class EmbeddedAbsJacobi {
+ public:
+  EmbeddedAbsJacobi() = default;
+  EmbeddedAbsJacobi &analyzePattern(const RealEmbedding &) { return *this; }
+  EmbeddedAbsJacobi &factorize(const RealEmbedding &op) {
+    const SpMat<cdouble> &a = op.complex_matrix();
+    const Eigen::Index n = a.cols();
+    inv_.setOnes(2 * n);
+    for (Eigen::Index j = 0; j < n; ++j) {
+      for (SpMat<cdouble>::InnerIterator it(a, j); it; ++it) {
+        if (it.row() == j && it.value().real() != 0.0) {
+          inv_[j] = inv_[n + j] = 1.0 / std::abs(it.value().real());
+        }
+      }
+    }
+    return *this;
+  }
+  EmbeddedAbsJacobi &compute(const RealEmbedding &op) { return factorize(op); }
+  template <typename Rhs>
+  Eigen::VectorXd solve(const Eigen::MatrixBase<Rhs> &b) const {
+    return inv_.cwiseProduct(b);
+  }
+  Eigen::ComputationInfo info() const { return Eigen::Success; }
+
+ private:
+  Eigen::VectorXd inv_;
+};
+
+// Complex Hermitian MINRES. Eigen's MINRES is real-only, so it runs on the equivalent real
+// symmetric system E [Re x; Im x] = [Re b; Im b] with the matrix-free embedding E above. That
+// takes the same number of iterations: for a Hermitian A the optimal residual polynomial has real
+// coefficients, so allowing complex ones (which the embedding does not) gains nothing. Its
+// residual norms equal the complex ones, so tol keeps its meaning.
+static IterativeStats run_minres(const SpMat<cdouble> &mat,
+                                 const Eigen::Ref<const RowMat<cdouble>> &rhs,
+                                 Eigen::Map<RowMat<cdouble>> *out,
+                                 const std::string &preconditioner,
+                                 double tol,
+                                 int maxiter) {
+  constexpr int UpLo = Eigen::Lower | Eigen::Upper;
+  const Eigen::Index n = mat.rows();
+  const Eigen::Index k = rhs.cols();
+  const RealEmbedding op(mat);
+  RowMatrix b(2 * n, k);
+  b.topRows(n) = rhs.real();
+  b.bottomRows(n) = rhs.imag();
+  RowMatrix x(out != nullptr ? 2 * n : 0, k);
+  Eigen::Map<RowMatrix> x_map(x.data(), x.rows(), k);
+  Eigen::Map<RowMatrix> *x_out = out != nullptr ? &x_map : nullptr;
+  const std::string name = "MINRES";
+  const std::string hint = "; MINRES requires a Hermitian matrix with both triangles stored "
+                           "(use method='gmres' or 'bicgstab' otherwise)";
+  IterativeStats st;
+  if (preconditioner == "none") {
+    Eigen::MINRES<RealEmbedding, UpLo, Eigen::IdentityPreconditioner> solver;
+    st = run_iterative<double>(solver, op, b, x_out, tol, maxiter, name, hint);
+  } else if (preconditioner == "jacobi") {
+    Eigen::MINRES<RealEmbedding, UpLo, EmbeddedAbsJacobi> solver;
+    st = run_iterative<double>(solver, op, b, x_out, tol, maxiter, name, hint);
+  } else {
+    throw py::value_error("preconditioner for method='minres' must be one of: none, jacobi "
+                          "(MINRES needs a symmetric positive definite preconditioner)");
+  }
+  if (out != nullptr) {
+    out->real() = x.topRows(n);
+    out->imag() = x.bottomRows(n);
+  }
+  return st;
+}
+
+template <typename T>
+static IterativeStats run_gmres(const SpMat<T> &mat,
+                                const Eigen::Ref<const RowMat<T>> &rhs,
+                                Eigen::Map<RowMat<T>> *out,
                                 const std::string &preconditioner,
                                 double tol,
                                 int maxiter,
@@ -2011,18 +2339,18 @@ static IterativeStats run_gmres(const Sparse &mat,
   }
   const std::string name = "GMRES";
   if (preconditioner == "none") {
-    Eigen::GMRES<Sparse, Eigen::IdentityPreconditioner> solver;
+    Eigen::GMRES<SpMat<T>, Eigen::IdentityPreconditioner> solver;
     solver.set_restart(restart);
     return run_iterative(solver, mat, rhs, out, tol, maxiter, name);
   }
   if (preconditioner == "jacobi") {
-    Eigen::GMRES<Sparse, Eigen::DiagonalPreconditioner<double> > solver;
+    Eigen::GMRES<SpMat<T>, Eigen::DiagonalPreconditioner<T> > solver;
     solver.set_restart(restart);
     return run_iterative(solver, mat, rhs, out, tol, maxiter, name);
   }
   if (preconditioner == "ilu") {
     check_ilu_parameters(ilu_fill_factor, ilu_drop_tol);
-    Eigen::GMRES<Sparse, Eigen::IncompleteLUT<double> > solver;
+    Eigen::GMRES<SpMat<T>, Eigen::IncompleteLUT<T> > solver;
     solver.set_restart(restart);
     solver.preconditioner().setFillfactor(ilu_fill_factor);
     solver.preconditioner().setDroptol(ilu_drop_tol);
@@ -2037,10 +2365,11 @@ static IterativeStats run_gmres(const Sparse &mat,
 }
 
 // Runs the iterative `method` on every column of `rhs`; returns the last column's stats.
+template <typename T>
 static IterativeStats run_named_iterative(const std::string &method,
-                                          const Sparse &mat,
-                                          const Eigen::Ref<const RowMatrix> &rhs,
-                                          Eigen::Map<RowMatrix> *out,
+                                          const SpMat<T> &mat,
+                                          const Eigen::Ref<const RowMat<T>> &rhs,
+                                          Eigen::Map<RowMat<T>> *out,
                                           const std::string &preconditioner,
                                           double tol,
                                           int maxiter,
@@ -2062,14 +2391,15 @@ static IterativeStats run_named_iterative(const std::string &method,
     if (preconditioner != "none") {
       throw py::value_error("method='bicgstab' does not take a preconditioner");
     }
-    Eigen::BiCGSTAB<Sparse> solver;
+    Eigen::BiCGSTAB<SpMat<T>> solver;
     return run_iterative(solver, mat, rhs, out, tol, maxiter, "BiCGSTAB");
   }
   throw py::value_error("method must be one of: auto, lu, cholesky, cg, minres, gmres, bicgstab");
 }
 
-static py::array_t<double> core_sparse_solve(py::object a,
-                                              const py::array_t<double, py::array::forcecast> &b,
+template <typename T>
+static py::array_t<T> sparse_solve_impl(py::object a,
+                                              const py::array &b_in,
                                               const std::string &method,
                                               double tol,
                                               int maxiter,
@@ -2077,9 +2407,10 @@ static py::array_t<double> core_sparse_solve(py::object a,
                                               int ilu_fill_factor,
                                               double ilu_drop_tol,
                                               int restart) {
-  const auto sparse = map_sparse_csc(a);
-  std::unique_ptr<RowMatrix> owned_b;
-  const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
+  const auto sparse = csc_view<T>(std::move(a));
+  const ArrayIn<T> b = rhs_array<T>(b_in);
+  std::unique_ptr<RowMat<T>> owned_b;
+  const Eigen::Ref<const RowMat<T>> rhs = dense_row_ref(b, "b", owned_b);
 
   if (sparse->mat.rows() != sparse->mat.cols()) {
     throw py::value_error("sparse solve requires square matrix");
@@ -2088,8 +2419,8 @@ static py::array_t<double> core_sparse_solve(py::object a,
     throw py::value_error("sparse solve shape mismatch");
   }
 
-  py::array_t<double> out_arr = make_output_array(rhs.rows(), rhs.cols());
-  Eigen::Map<RowMatrix> out(out_arr.mutable_data(), rhs.rows(), rhs.cols());
+  py::array_t<T> out_arr = make_output_array<T>(rhs.rows(), rhs.cols());
+  Eigen::Map<RowMat<T>> out(out_arr.mutable_data(), rhs.rows(), rhs.cols());
 
   const int effective_maxiter = maxiter > 0 ? maxiter : static_cast<int>(sparse->mat.rows() * 2);
   const double effective_tol = tol > 0.0 ? tol : 1e-8;
@@ -2098,28 +2429,24 @@ static py::array_t<double> core_sparse_solve(py::object a,
     if (preconditioner != "none") {
       throw py::value_error("preconditioner applies only to the iterative methods (cg, minres, gmres)");
     }
-    Eigen::SparseLU<Sparse> lu;
+    Eigen::SparseLU<SpMat<T>> lu;
     lu.analyzePattern(sparse->mat);
     lu.factorize(sparse->mat);
     if (lu.info() != Eigen::Success) {
       throw std::runtime_error("SparseLU factorization failed");
     }
-    for (int col = 0; col < rhs.cols(); ++col) {
-      out.col(col) = lu.solve(rhs.col(col));
-      if (lu.info() != Eigen::Success) {
-        throw std::runtime_error("SparseLU solve failed");
-      }
-    }
+    sparse_lu_solve_into(lu, rhs, out);
     return out_arr;
   }
 
-  run_named_iterative(method, sparse->mat, rhs, &out, preconditioner, effective_tol, effective_maxiter,
+  run_named_iterative<T>(method, sparse->mat, rhs, &out, preconditioner, effective_tol, effective_maxiter,
                       restart, ilu_fill_factor, ilu_drop_tol);
   return out_arr;
 }
 
-static py::dict core_sparse_solve_stats(py::object a,
-                                        const py::array_t<double, py::array::forcecast> &b,
+template <typename T>
+static py::dict sparse_solve_stats_impl(py::object a,
+                                        const py::array &b_in,
                                         const std::string &method,
                                         double tol,
                                         int maxiter,
@@ -2127,13 +2454,10 @@ static py::dict core_sparse_solve_stats(py::object a,
                                         int ilu_fill_factor,
                                         double ilu_drop_tol,
                                         int restart) {
-  if (method == "auto" || method == "lu" || method == "cholesky") {
-    throw py::value_error("solve_stats is only supported for the iterative methods: cg, minres, gmres, bicgstab");
-  }
-
-  const auto sparse = map_sparse_csc(a);
-  std::unique_ptr<RowMatrix> owned_b;
-  const Eigen::Ref<const RowMatrix> rhs = dense_row_ref(b, "b", owned_b);
+  const auto sparse = csc_view<T>(std::move(a));
+  const ArrayIn<T> b = rhs_array<T>(b_in);
+  std::unique_ptr<RowMat<T>> owned_b;
+  const Eigen::Ref<const RowMat<T>> rhs = dense_row_ref(b, "b", owned_b);
 
   if (sparse->mat.rows() != sparse->mat.cols()) {
     throw py::value_error("sparse solve requires square matrix");
@@ -2148,7 +2472,7 @@ static py::dict core_sparse_solve_stats(py::object a,
   const int effective_maxiter = maxiter > 0 ? maxiter : static_cast<int>(sparse->mat.rows() * 2);
   const double effective_tol = tol > 0.0 ? tol : 1e-8;
 
-  const IterativeStats stats = run_named_iterative(method, sparse->mat, rhs, nullptr, preconditioner,
+  const IterativeStats stats = run_named_iterative<T>(method, sparse->mat, rhs, nullptr, preconditioner,
                                                    effective_tol, effective_maxiter, restart,
                                                    ilu_fill_factor, ilu_drop_tol);
 
@@ -2159,12 +2483,48 @@ static py::dict core_sparse_solve_stats(py::object a,
   return out;
 }
 
-static std::shared_ptr<SparseFactorized> core_sparse_factorize(py::object a) {
-  const auto sparse = map_sparse_csc(a);
+template <typename T>
+static py::object sparse_factorize_impl(py::object a) {
+  const auto sparse = csc_view<T>(std::move(a));
   if (sparse->mat.rows() != sparse->mat.cols()) {
     throw py::value_error("factorize requires square sparse matrix");
   }
-  return std::make_shared<SparseFactorized>(sparse->mat);
+  return py::cast(std::make_shared<SparseFactorized<T>>(sparse->mat));
+}
+
+// The entry points take the matrix's dtype from SciPy; b must be complex for a complex matrix
+// (a real b is promoted) and real for a real one (rhs_array rejects a complex b).
+static py::object core_sparse_solve(py::object a, const py::array &b, const std::string &method, double tol,
+                                    int maxiter, const std::string &preconditioner, int ilu_fill_factor,
+                                    double ilu_drop_tol, int restart) {
+  a = scipy_compressed(std::move(a), /*allow_csr=*/false);
+  if (dtype_is_complex(a)) {
+    return sparse_solve_impl<cdouble>(std::move(a), b, method, tol, maxiter, preconditioner, ilu_fill_factor,
+                                      ilu_drop_tol, restart);
+  }
+  return sparse_solve_impl<double>(std::move(a), b, method, tol, maxiter, preconditioner, ilu_fill_factor,
+                                   ilu_drop_tol, restart);
+}
+
+static py::dict core_sparse_solve_stats(py::object a, const py::array &b, const std::string &method, double tol,
+                                        int maxiter, const std::string &preconditioner, int ilu_fill_factor,
+                                        double ilu_drop_tol, int restart) {
+  if (method == "auto" || method == "lu" || method == "cholesky") {
+    throw py::value_error("solve_stats is only supported for the iterative methods: cg, minres, gmres, bicgstab");
+  }
+  a = scipy_compressed(std::move(a), /*allow_csr=*/false);
+  if (dtype_is_complex(a)) {
+    return sparse_solve_stats_impl<cdouble>(std::move(a), b, method, tol, maxiter, preconditioner, ilu_fill_factor,
+                                            ilu_drop_tol, restart);
+  }
+  return sparse_solve_stats_impl<double>(std::move(a), b, method, tol, maxiter, preconditioner, ilu_fill_factor,
+                                         ilu_drop_tol, restart);
+}
+
+static py::object core_sparse_factorize(py::object a) {
+  a = scipy_compressed(std::move(a), /*allow_csr=*/false);
+  if (dtype_is_complex(a)) return sparse_factorize_impl<cdouble>(std::move(a));
+  return sparse_factorize_impl<double>(std::move(a));
 }
 
 static py::dict core_build_config() {
@@ -2203,14 +2563,51 @@ static py::dict core_build_config() {
   return cfg;
 }
 
+template <typename T>
+static void register_sparse_classes(py::module_ &m, const std::string &suffix) {
+  py::class_<SparseFactorized<T>, std::shared_ptr<SparseFactorized<T>>>(m, ("SparseFactorized" + suffix).c_str())
+      .def("solve", &SparseFactorized<T>::solve, py::arg("b"))
+      .def_property_readonly("shape", [](const SparseFactorized<T> &self) {
+        return py::make_tuple(self.rows(), self.cols());
+      });
+
+  py::class_<SparseCholesky<T>>(m, ("SparseCholesky" + suffix).c_str())
+      .def(py::init<py::object, const std::string &, const std::string &, double>(), py::arg("a"),
+           py::arg("mode") = "ldlt", py::arg("ordering") = "amd", py::arg("shift") = 0.0)
+      .def("refactorize", &SparseCholesky<T>::refactorize, py::arg("a"), py::arg("shift") = py::none())
+      .def("solve", &SparseCholesky<T>::solve, py::arg("b"))
+      .def("slogdet", &SparseCholesky<T>::slogdet)
+      .def_property_readonly("shape",
+                             [](const SparseCholesky<T> &self) { return py::make_tuple(self.n(), self.n()); })
+      .def_property_readonly("factor_nnz", &SparseCholesky<T>::factor_nnz)
+      .def_property_readonly("inertia", &SparseCholesky<T>::inertia)
+      .def("L", &SparseCholesky<T>::factor_L)
+      .def("D", &SparseCholesky<T>::factor_D)
+      .def("P", &SparseCholesky<T>::pivot_order)
+      .def_property_readonly("mode", &SparseCholesky<T>::mode)
+      .def_property_readonly("ordering", &SparseCholesky<T>::ordering)
+      .def_property_readonly("shift", &SparseCholesky<T>::shift);
+
+  py::class_<SparseLeastSquares<T>>(m, ("SparseLeastSquares" + suffix).c_str())
+      .def(py::init<py::object, const std::string &, double, double>(), py::arg("a"),
+           py::arg("method") = "augmented", py::arg("damp") = 0.0, py::arg("alpha") = 0.0)
+      .def("solve", &SparseLeastSquares<T>::solve, py::arg("b"), py::arg("refine") = true)
+      .def_property_readonly(
+          "shape", [](const SparseLeastSquares<T> &self) { return py::make_tuple(self.rows(), self.cols()); })
+      .def_property_readonly("method", &SparseLeastSquares<T>::method)
+      .def_property_readonly("damp", &SparseLeastSquares<T>::damp)
+      .def_property_readonly("alpha", &SparseLeastSquares<T>::alpha)
+      .def_property_readonly("factor_nnz", &SparseLeastSquares<T>::factor_nnz)
+      .def_property_readonly("rank", &SparseLeastSquares<T>::rank);
+}
+
 PYBIND11_MODULE(_core, m) {
   m.doc() = "pEigen core extension";
 
-  py::class_<SparseFactorized, std::shared_ptr<SparseFactorized>>(m, "SparseFactorized")
-      .def("solve", &SparseFactorized::solve, py::arg("b"))
-      .def_property_readonly("shape", [](const SparseFactorized &self) {
-        return py::make_tuple(self.rows(), self.cols());
-      });
+  // SparseCholesky and SparseLeastSquares take the matrix as is: the Python layer picks the class
+  // by dtype (the *Complex classes for complex matrices).
+  register_sparse_classes<double>(m, "");
+  register_sparse_classes<cdouble>(m, "Complex");
 
   register_dense(m);
 
@@ -2237,33 +2634,6 @@ PYBIND11_MODULE(_core, m) {
         py::arg("ilu_drop_tol") = 1e-4,
         py::arg("restart") = 30);
   m.def("sparse_factorize", &core_sparse_factorize, py::arg("a"));
-
-  py::class_<SparseCholesky>(m, "SparseCholesky")
-      .def(py::init<py::object, const std::string &, const std::string &, double>(), py::arg("a"),
-           py::arg("mode") = "ldlt", py::arg("ordering") = "amd", py::arg("shift") = 0.0)
-      .def("refactorize", &SparseCholesky::refactorize, py::arg("a"), py::arg("shift") = py::none())
-      .def("solve", &SparseCholesky::solve, py::arg("b"))
-      .def("slogdet", &SparseCholesky::slogdet)
-      .def_property_readonly("shape", [](const SparseCholesky &self) { return py::make_tuple(self.n(), self.n()); })
-      .def_property_readonly("factor_nnz", &SparseCholesky::factor_nnz)
-      .def_property_readonly("inertia", &SparseCholesky::inertia)
-      .def("L", &SparseCholesky::factor_L)
-      .def("D", &SparseCholesky::factor_D)
-      .def("P", &SparseCholesky::pivot_order)
-      .def_property_readonly("mode", &SparseCholesky::mode)
-      .def_property_readonly("ordering", &SparseCholesky::ordering)
-      .def_property_readonly("shift", &SparseCholesky::shift);
-  py::class_<SparseLeastSquares>(m, "SparseLeastSquares")
-      .def(py::init<py::object, const std::string &, double, double>(), py::arg("a"),
-           py::arg("method") = "augmented", py::arg("damp") = 0.0, py::arg("alpha") = 0.0)
-      .def("solve", &SparseLeastSquares::solve, py::arg("b"), py::arg("refine") = true)
-      .def_property_readonly("shape",
-                             [](const SparseLeastSquares &self) { return py::make_tuple(self.rows(), self.cols()); })
-      .def_property_readonly("method", &SparseLeastSquares::method)
-      .def_property_readonly("damp", &SparseLeastSquares::damp)
-      .def_property_readonly("alpha", &SparseLeastSquares::alpha)
-      .def_property_readonly("factor_nnz", &SparseLeastSquares::factor_nnz)
-      .def_property_readonly("rank", &SparseLeastSquares::rank);
   m.def("eigsh", &core_eigsh, py::arg("a"), py::arg("M"), py::arg("sigma"), py::arg("k"), py::arg("which"),
         py::arg("v0"), py::arg("ncv"), py::arg("maxiter"), py::arg("tol"), py::arg("return_eigenvectors"));
 
