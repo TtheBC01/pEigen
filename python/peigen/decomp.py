@@ -1,11 +1,32 @@
-"""Stateful decomposition helpers."""
+"""Stateful decomposition helpers.
+
+The dense classes (``SVD``, ``QR``, ``LU``, ``Cholesky``) take real or complex input, as
+``peigen.linalg`` does.
+"""
 
 from __future__ import annotations
 
 import numpy as np
 
 from . import _core, linalg, sparse
-from ._utils import as_real_float64
+from ._utils import as_float64_or_complex128, as_real_columns, from_real_columns
+
+
+def _factored_solve(solve, factor_is_complex: bool, b):
+    """``solve`` on a 1D or 2D right-hand side, for factors of either dtype.
+
+    A complex ``b`` with real factors is solved as 2k real columns (real and imaginary parts), so
+    the factors need no complex copy; a real ``b`` with complex factors is promoted.
+    """
+    rhs = as_float64_or_complex128(b, "b")
+    if rhs.ndim not in (1, 2):
+        raise ValueError("b must be 1D or 2D")
+    rhs2 = rhs[:, None] if rhs.ndim == 1 else rhs
+    if np.iscomplexobj(rhs2) and not factor_is_complex:
+        x = from_real_columns(solve(as_real_columns(rhs2)))
+    else:
+        x = solve(rhs2.astype(np.complex128, copy=False) if factor_is_complex else rhs2)
+    return x[:, 0] if rhs.ndim == 1 else x
 
 
 class SVD:
@@ -22,7 +43,7 @@ class SVD:
         largest singular value, matching ``numpy.linalg.lstsq``; the default ``None`` uses
         ``eps * max(M, N)``.
         """
-        b_arr = as_real_float64(b, "b")
+        b_arr = as_float64_or_complex128(b, "b")
         m, n = self.shape
         if b_arr.ndim not in (1, 2) or b_arr.shape[0] != m:
             raise ValueError(f"b must have shape ({m},) or ({m}, k)")
@@ -35,9 +56,9 @@ class SVD:
         inv_s = np.zeros_like(self.s)
         keep = self.s > rcond * smax
         inv_s[keep] = 1.0 / self.s[keep]
-        y = u.T @ b_arr
+        y = u.conj().T @ b_arr
         y = inv_s[:, None] * y if y.ndim == 2 else inv_s * y
-        return vt.T @ y
+        return vt.conj().T @ y
 
 
 class QR:
@@ -54,7 +75,7 @@ class QR:
         ``A`` must have full column rank. Wide ``A`` (``m < n``) raises ``ValueError``: QR without
         column pivoting does not give the minimum-norm solution, so use ``SVD.solve`` instead.
         """
-        b_arr = as_real_float64(b, "b")
+        b_arr = as_float64_or_complex128(b, "b")
         m, n = self.shape
         if b_arr.ndim not in (1, 2) or b_arr.shape[0] != m:
             raise ValueError(f"b must have shape ({m},) or ({m}, k)")
@@ -65,7 +86,7 @@ class QR:
             )
         # mode="complete" returns Q (m, m) and R (m, n); only the leading n columns of Q and rows
         # of R take part (the rest of R is zero).
-        return np.linalg.solve(self.R[:n, :], self.Q[:, :n].T @ b_arr)
+        return np.linalg.solve(self.R[:n, :], self.Q[:, :n].conj().T @ b_arr)
 
 
 class LU:
@@ -76,24 +97,21 @@ class LU:
     """
 
     def __init__(self, a, *, method: str = "auto"):
-        arr = as_real_float64(a, "a")
+        arr = as_float64_or_complex128(a, "a")
         if arr.ndim != 2:
             raise ValueError("input must be a 2D array")
-        self._impl = _core.DenseLU(arr, method)
+        self._complex = np.iscomplexobj(arr)
+        self._impl = (_core.DenseLUComplex if self._complex else _core.DenseLU)(arr, method)
         self.shape = tuple(self._impl.shape)
 
     def solve(self, b):
-        """Solve ``a x = b`` for square ``a``; ``b`` is ``(n,)`` or ``(n, k)``.
+        """Solve ``a x = b`` for square ``a``; ``b`` is ``(n,)`` or ``(n, k)``, real or complex.
 
         Raises ``numpy.linalg.LinAlgError`` if ``a`` is exactly singular (a zero pivot).
         """
-        rhs = as_real_float64(b, "b")
-        if rhs.ndim not in (1, 2):
-            raise ValueError("b must be 1D or 2D")
-        x = self._impl.solve(rhs[:, None] if rhs.ndim == 1 else rhs)
-        return x[:, 0] if rhs.ndim == 1 else x
+        return _factored_solve(self._impl.solve, self._complex, b)
 
-    def det(self) -> float:
+    def det(self) -> float | complex:
         return self._impl.det()
 
     def slogdet(self):
@@ -118,28 +136,25 @@ class LU:
 
 
 class Cholesky:
-    """Reusable Cholesky factorization of a symmetric positive definite matrix (see ``linalg.cholesky``).
+    """Reusable Cholesky factorization of a symmetric (Hermitian) positive definite matrix.
 
-    Reads the lower triangle (``upper=False``, factor ``L`` with ``a = L @ L.T``) or the upper one
-    (``upper=True``, factor ``U`` with ``a = U.T @ U``). Raises ``numpy.linalg.LinAlgError`` if ``a``
-    is not positive definite.
+    Reads the lower triangle (``upper=False``, factor ``L`` with ``a = L @ L.conj().T``) or the upper
+    one (``upper=True``, factor ``U`` with ``a = U.conj().T @ U``); see ``linalg.cholesky``. Raises
+    ``numpy.linalg.LinAlgError`` if ``a`` is not positive definite.
     """
 
     def __init__(self, a, *, upper: bool = False, method: str = "auto"):
-        arr = as_real_float64(a, "a")
+        arr = as_float64_or_complex128(a, "a")
         if arr.ndim != 2:
             raise ValueError("input must be a 2D array")
-        self._impl = _core.DenseCholesky(arr, upper, method)
+        self._complex = np.iscomplexobj(arr)
+        self._impl = (_core.DenseCholeskyComplex if self._complex else _core.DenseCholesky)(arr, upper, method)
         self.shape = tuple(self._impl.shape)
         self.upper = upper
 
     def solve(self, b):
-        """Solve ``a x = b``; ``b`` is ``(n,)`` or ``(n, k)``."""
-        rhs = as_real_float64(b, "b")
-        if rhs.ndim not in (1, 2):
-            raise ValueError("b must be 1D or 2D")
-        x = self._impl.solve(rhs[:, None] if rhs.ndim == 1 else rhs)
-        return x[:, 0] if rhs.ndim == 1 else x
+        """Solve ``a x = b``; ``b`` is ``(n,)`` or ``(n, k)``, real or complex."""
+        return _factored_solve(self._impl.solve, self._complex, b)
 
     def logdet(self) -> float:
         """``log(det(a))``, from the factor's diagonal (``a`` is positive definite, so it is real)."""
@@ -147,15 +162,15 @@ class Cholesky:
 
     @property
     def L(self):
-        """The lower factor (``a = L @ L.T``), whichever triangle was factored."""
+        """The lower factor (``a = L @ L.conj().T``), whichever triangle was factored."""
         f = self._impl.factor()
-        return f.T.copy() if self.upper else f
+        return f.conj().T.copy() if self.upper else f
 
     @property
     def U(self):
-        """The upper factor (``a = U.T @ U``), whichever triangle was factored."""
+        """The upper factor (``a = U.conj().T @ U``), whichever triangle was factored."""
         f = self._impl.factor()
-        return f if self.upper else f.T.copy()
+        return f if self.upper else f.conj().T.copy()
 
 
 # Same class as ``peigen.sparse.factorize`` returns; re-exported here for discoverability.

@@ -6,7 +6,7 @@ Key facts:
 
 - The distribution name is `peigentux`, but the import name is `peigen`. `pip install peigen` installs an unrelated project.
 - Current version: 2.3.0. Wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS) and macOS (arm64, x86_64; Accelerate). No Windows, musllinux or free-threaded wheels.
-- All routines work in real float64. Integer and float32 input is converted; complex input raises TypeError.
+- Dense routines (`peigen.linalg`, the dense `peigen.decomp` classes) take real or complex input and compute in float64 or complex128: integer and float32 input becomes float64, complex64 becomes complex128, and mixed real/complex operands are promoted. Complex input uses the LAPACK z* routines (zgesv, zgesdd, zheevr, zpotrf, zgetrf, zgelsd, zgeev, zgeqrf) or Eigen's complex solvers. eigh is Hermitian (real eigenvalues); cholesky gives a = L L^H; svd's Vt is V^H; slogdet's sign is complex for complex input; lu's P stays real. Sparse routines are real only: complex input raises TypeError.
 - pandas DataFrame and Series inputs are accepted wherever an array is (converted with np.asarray, matched by position, not aligned on the index); results are NumPy arrays, as from numpy.linalg. pandas is not a dependency. NaN propagates as in NumPy; a mixed-dtype frame holding pd.NA raises TypeError.
 - Sparse input may be any SciPy sparse format (`*_matrix` or `*_array`); it is never modified in place. Dimensions and nonzero counts must fit in 32-bit indices.
 - Modules: `peigen.linalg` (dense), `peigen.sparse` (sparse; needs SciPy), `peigen.decomp` (reusable decomposition objects). `peigen.__version__` is the installed version; `peigen.show_build_config()` reports the linked BLAS/LAPACK.
@@ -15,7 +15,7 @@ Key facts:
 
 - [Install](https://peigentux.com/install.html): pip commands, supported platforms, building from source, checking the BLAS/LAPACK backend
 - [Algorithms](https://peigentux.com/algorithms.html): every function with its Eigen class or LAPACK routine, a "which solver should I use" table, and error conventions
-- [Examples](https://peigentux.com/examples.html): complete runnable programs (Poisson solve, time stepping with refactorize, GMRF log-likelihood and sampling, KKT systems, sparse least squares, sparse eigenvalues with eigsh, sparse LU, CG, dense least squares, PCA, dense Cholesky/LU log-likelihood, regression on a pandas DataFrame, a sparse graph Laplacian from a pandas edge list)
+- [Examples](https://peigentux.com/examples.html): complete runnable programs (Poisson solve, time stepping with refactorize, GMRF log-likelihood and sampling, KKT systems, sparse least squares, sparse eigenvalues with eigsh, sparse LU, CG, dense least squares, PCA, dense Cholesky/LU log-likelihood, a complex Hermitian eigenproblem, a complex frequency-response solve, regression on a pandas DataFrame, a sparse graph Laplacian from a pandas edge list)
 - [Benchmarks](https://peigentux.com/benchmarks.html): timings against NumPy, SciPy SuperLU and CHOLMOD, including where pEigen is slower
 
 ## API summary

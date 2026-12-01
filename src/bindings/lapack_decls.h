@@ -10,10 +10,14 @@
 // extra trailing arguments, which is ABI-safe on all supported platforms.
 #pragma once
 
+#include <complex>
 #include <cstddef>
 
 using lapack_int = int;
 using fortran_strlen = std::size_t;
+// Fortran COMPLEX*16 has the same layout as std::complex<double> (two doubles, real first), and these
+// routines take it only by pointer, so the z* prototypes use it directly.
+using lapack_complex = std::complex<double>;
 
 extern "C" {
 
@@ -54,6 +58,88 @@ void dgelsd_(const lapack_int *m, const lapack_int *n, const lapack_int *nrhs, d
 void dgeev_(const char *jobvl, const char *jobvr, const lapack_int *n, double *a, const lapack_int *lda, double *wr,
             double *wi, double *vl, const lapack_int *ldvl, double *vr, const lapack_int *ldvr, double *work,
             const lapack_int *lwork, lapack_int *info, fortran_strlen jobvl_len, fortran_strlen jobvr_len);
+
+// Complex (z*) counterparts. Complex routines take an extra real workspace (rwork); the Hermitian
+// eigensolvers are named he* where the real ones are sy*.
+//
+// On macOS, Accelerate's classic complex LAPACK and BLAS are 1.5-4x slower than its newer LAPACK
+// ($NEWLAPACK symbols, macOS 13.3+, which NumPy uses), unlike the real routines (see below). So each
+// z* routine is also declared as <name>_newlapack, weakly linked so the wheel still loads on older
+// macOS, and PEIGEN_ZLAPACK(name) calls the new symbol when the running system has it.
+#if defined(__APPLE__) && defined(PEIGEN_ACCELERATE_LAPACK)
+#define PEIGEN_DECLARE_ZLAPACK(name, params) \
+  void name##_ params;                       \
+  void name##_newlapack params __asm("_" #name "$NEWLAPACK") __attribute__((weak_import));
+#define PEIGEN_ZLAPACK(name) (&name##_newlapack != nullptr ? &name##_newlapack : &name##_)
+#else
+#define PEIGEN_DECLARE_ZLAPACK(name, params) void name##_ params;
+#define PEIGEN_ZLAPACK(name) (&name##_)
+#endif
+
+PEIGEN_DECLARE_ZLAPACK(zgesv, (const lapack_int *n, const lapack_int *nrhs, lapack_complex *a, const lapack_int *lda,
+                               lapack_int *ipiv, lapack_complex *b, const lapack_int *ldb, lapack_int *info))
+
+PEIGEN_DECLARE_ZLAPACK(zgesdd, (const char *jobz, const lapack_int *m, const lapack_int *n, lapack_complex *a,
+                                const lapack_int *lda, double *s, lapack_complex *u, const lapack_int *ldu,
+                                lapack_complex *vt, const lapack_int *ldvt, lapack_complex *work,
+                                const lapack_int *lwork, double *rwork, lapack_int *iwork, lapack_int *info,
+                                fortran_strlen jobz_len))
+
+PEIGEN_DECLARE_ZLAPACK(zheev, (const char *jobz, const char *uplo, const lapack_int *n, lapack_complex *a,
+                               const lapack_int *lda, double *w, lapack_complex *work, const lapack_int *lwork,
+                               double *rwork, lapack_int *info, fortran_strlen jobz_len, fortran_strlen uplo_len))
+
+PEIGEN_DECLARE_ZLAPACK(zheevd, (const char *jobz, const char *uplo, const lapack_int *n, lapack_complex *a,
+                                const lapack_int *lda, double *w, lapack_complex *work, const lapack_int *lwork,
+                                double *rwork, const lapack_int *lrwork, lapack_int *iwork, const lapack_int *liwork,
+                                lapack_int *info, fortran_strlen jobz_len, fortran_strlen uplo_len))
+
+PEIGEN_DECLARE_ZLAPACK(zheevr, (const char *jobz, const char *range, const char *uplo, const lapack_int *n,
+                                lapack_complex *a, const lapack_int *lda, const double *vl, const double *vu,
+                                const lapack_int *il, const lapack_int *iu, const double *abstol, lapack_int *m,
+                                double *w, lapack_complex *z, const lapack_int *ldz, lapack_int *isuppz,
+                                lapack_complex *work, const lapack_int *lwork, double *rwork,
+                                const lapack_int *lrwork, lapack_int *iwork, const lapack_int *liwork,
+                                lapack_int *info, fortran_strlen jobz_len, fortran_strlen range_len,
+                                fortran_strlen uplo_len))
+
+PEIGEN_DECLARE_ZLAPACK(zpotrf, (const char *uplo, const lapack_int *n, lapack_complex *a, const lapack_int *lda,
+                                lapack_int *info, fortran_strlen uplo_len))
+
+PEIGEN_DECLARE_ZLAPACK(zgetrf, (const lapack_int *m, const lapack_int *n, lapack_complex *a, const lapack_int *lda,
+                                lapack_int *ipiv, lapack_int *info))
+
+PEIGEN_DECLARE_ZLAPACK(zgetri, (const lapack_int *n, lapack_complex *a, const lapack_int *lda,
+                                const lapack_int *ipiv, lapack_complex *work, const lapack_int *lwork,
+                                lapack_int *info))
+
+PEIGEN_DECLARE_ZLAPACK(zgelsd, (const lapack_int *m, const lapack_int *n, const lapack_int *nrhs, lapack_complex *a,
+                                const lapack_int *lda, lapack_complex *b, const lapack_int *ldb, double *s,
+                                const double *rcond, lapack_int *rank, lapack_complex *work, const lapack_int *lwork,
+                                double *rwork, lapack_int *iwork, lapack_int *info))
+
+PEIGEN_DECLARE_ZLAPACK(zgeev, (const char *jobvl, const char *jobvr, const lapack_int *n, lapack_complex *a,
+                               const lapack_int *lda, lapack_complex *w, lapack_complex *vl, const lapack_int *ldvl,
+                               lapack_complex *vr, const lapack_int *ldvr, lapack_complex *work,
+                               const lapack_int *lwork, double *rwork, lapack_int *info, fortran_strlen jobvl_len,
+                               fortran_strlen jobvr_len))
+
+PEIGEN_DECLARE_ZLAPACK(zgeqrf, (const lapack_int *m, const lapack_int *n, lapack_complex *a, const lapack_int *lda,
+                                lapack_complex *tau, lapack_complex *work, const lapack_int *lwork, lapack_int *info))
+
+PEIGEN_DECLARE_ZLAPACK(zungqr, (const lapack_int *m, const lapack_int *n, const lapack_int *k, lapack_complex *a,
+                                const lapack_int *lda, const lapack_complex *tau, lapack_complex *work,
+                                const lapack_int *lwork, lapack_int *info))
+
+#if defined(__APPLE__) && defined(PEIGEN_ACCELERATE_LAPACK)
+// Only the new symbol: Eigen's BLAS bindings (EIGEN_USE_BLAS) already declare the classic zgemm_
+// with their own prototype. Used for complex matmul when present.
+void zgemm_newlapack(const char *transa, const char *transb, const lapack_int *m, const lapack_int *n,
+                     const lapack_int *k, const lapack_complex *alpha, const lapack_complex *a, const lapack_int *lda,
+                     const lapack_complex *b, const lapack_int *ldb, const lapack_complex *beta, lapack_complex *c,
+                     const lapack_int *ldc, fortran_strlen transa_len, fortran_strlen transb_len)
+    __asm("_zgemm$NEWLAPACK") __attribute__((weak_import));
+#endif
 
 }  // extern "C"
 

@@ -150,27 +150,8 @@ def test_factorize_singular_raises():
         sparse.factorize(a)
 
 
-# --- complex input is rejected instead of silently truncated ----------------------------------
-
-
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda z: linalg.matmul(z, z),
-        lambda z: linalg.solve(z, np.ones(3)),
-        lambda z: linalg.solve(np.eye(3), z[:, 0]),
-        lambda z: linalg.qr(z),
-        lambda z: linalg.svd(z),
-        lambda z: linalg.eigh(z),
-        lambda z: linalg.eighvals(z),
-        lambda z: decomp.SVD(z),
-        lambda z: decomp.SVD(np.eye(3)).solve(z[:, 0]),
-    ],
-)
-def test_dense_complex_rejected(call):
-    z = np.eye(3) + 1j * np.ones((3, 3))
-    with pytest.raises(TypeError, match="complex"):
-        call(z)
+# --- complex input to the sparse routines is rejected instead of silently truncated -------------
+# (The dense routines support complex input; see tests/test_dense_complex.py.)
 
 
 @pytest.mark.parametrize(

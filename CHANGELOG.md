@@ -7,10 +7,20 @@ All notable changes to pEigen are documented here. The project follows
 
 ### Added
 
+- Complex input for every dense routine: `peigen.linalg` (`matmul`, `solve`, `qr`, `svd`, `eigh`/`eighvals`/`eigvalsh`, `cholesky`, `lu`, `det`, `slogdet`, `inv`, `lstsq`, `pinv`, `eig`/`eigvals`) and the dense `peigen.decomp` classes (`SVD`, `QR`, `LU`, `Cholesky`). Complex input is computed in `complex128` (`complex64` is converted, as `float32` is to `float64`) with the LAPACK `z*` routines or Eigen's complex solvers, and returns what NumPy and SciPy return: `eigh` is Hermitian with real eigenvalues, `cholesky` gives `a = L L^H`, `slogdet`'s sign is complex, `lu`'s `P` stays real. Mixed real/complex operands are promoted; a real matrix with a complex right-hand side is solved as its real and imaginary parts, without a complex copy of the matrix. On macOS the complex routines use Accelerate's newer LAPACK interface where it is faster (all but `zgeev`), which puts them on par with NumPy. The sparse routines remain real only.
 - pandas `DataFrame` and `Series` inputs are now tested across every dense and sparse routine (including the read-only arrays pandas 3 copy-on-write returns from `np.asarray`) and documented, with two new website examples. They already worked; results remain NumPy arrays. pandas is a test dependency only.
+
+### Fixed
+
+- `linalg.det` and `decomp.LU.det` returned `inf` (or `nan`) when the running product of the pivots overflowed or underflowed although the determinant does not, e.g. `diag(1e200, 1e200, 1e-200, 1e-200)`; they now fall back to `sign * exp(logabsdet)`, as NumPy computes it.
+- `linalg.svd` with NaN or inf input, and `eigh`/`eigvalsh` when LAPACK or Eigen does not converge, raised `RuntimeError`; they now raise `numpy.linalg.LinAlgError`, as NumPy does. Eigenvalue-only `eigh` no longer falls back from `dsyevr` to `dsyev` on the matrix `dsyevr` had already overwritten.
+- An object array holding complex values (for example a pandas Series of complex numbers with `dtype=object`) is now treated as complex; it was cast to float64, which dropped the imaginary parts or raised an unhelpful error.
+- With the LAPACK backend (the default), `linalg.svd` of an empty matrix (0 rows or 0 columns) and `eigh`, `eighvals`/`eigvalsh` and `solve` of a 0×0 matrix raised (LAPACK rejected a leading dimension of 0) instead of returning empty results as NumPy does.
 
 ### Changed
 
+- `linalg.cholesky`, `inv`, `det` and `slogdet` no longer stage the matrix in column-major order and copy the result back: LAPACK works directly on a row-major copy, which holds the transpose (the factor or inverse of the transpose is the transpose of the answer, and the determinant does not change). Real `cholesky` goes from 0.7–0.9× to on par with `scipy.linalg.cholesky` at n = 500–1000, and real `inv` and `det` gain 5–20%. `det` and `slogdet` therefore factor the transpose of the matrix, so their last bits can differ from 2.3.0; they no longer depend on the input's memory layout either.
+- `linalg.solve`, `svd` and `eigh` (and the functions built on them) release the GIL while they compute, as `cholesky`, `lu`, `inv` and `lstsq` already did, so they run in parallel from Python threads.
 - Input containing `pd.NA` (a mixed-dtype DataFrame with a nullable column) now raises `TypeError` naming the argument and how to fix it, instead of NumPy's `float() argument must be ... not 'NAType'`.
 
 ## [2.3.0] - 2026-11-30
