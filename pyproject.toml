@@ -59,10 +59,13 @@ wheel.packages = ["python/peigen"]
 cmake.source-dir = "."
 build-dir = "build/{wheel_tag}"
 # The Eigen submodule is ~2,000 files (docs, tests, benchmarks); the build only needs the headers
-# and its license notices.
+# (Eigen/, and from contrib/ only MatrixFunctions, for src/bindings/matfuncs.cpp) and its license
+# notices.
 sdist.exclude = ["eigen/", ".github/", "SUMMARY.md"]
 sdist.include = [
   "eigen/Eigen/",
+  "eigen/contrib/Eigen/MatrixFunctions",
+  "eigen/contrib/Eigen/src/MatrixFunctions/",
   "eigen/COPYING.*",
   "eigen/README.md",
 ]
