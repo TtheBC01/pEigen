@@ -39,8 +39,8 @@ wheels.
 4. Tag and push:
 
    ```bash
-   git tag -a v2.3.0 -m "pEigen 2.3.0"
-   git push origin v2.3.0
+   git tag -a v2.4.0 -m "pEigen 2.4.0"
+   git push origin v2.4.0
    ```
 
 5. The workflow then:

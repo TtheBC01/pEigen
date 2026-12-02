@@ -5,6 +5,14 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-01
+
+Complex input for every dense and sparse routine, SciPy's dense matrix functions (`expm`, `sqrtm`,
+`logm`, `fractional_matrix_power` and the trigonometric and hyperbolic functions), `schur` and
+`hessenberg`, and the generalized symmetric-definite eigenproblem `eigh(a, b)`. No breaking
+changes. pandas inputs are now tested and documented, and `det`, empty matrices with LAPACK, and
+the errors `svd` and `eigh` raise are fixed to match NumPy.
+
 ### Added
 
 - Complex input for every dense routine: `peigen.linalg` (`matmul`, `solve`, `qr`, `svd`, `eigh`/`eighvals`/`eigvalsh`, `cholesky`, `lu`, `det`, `slogdet`, `inv`, `lstsq`, `pinv`, `eig`/`eigvals`) and the dense `peigen.decomp` classes (`SVD`, `QR`, `LU`, `Cholesky`). Complex input is computed in `complex128` (`complex64` is converted, as `float32` is to `float64`) with the LAPACK `z*` routines or Eigen's complex solvers, and returns what NumPy and SciPy return: `eigh` is Hermitian with real eigenvalues, `cholesky` gives `a = L L^H`, `slogdet`'s sign is complex, `lu`'s `P` stays real. Mixed real/complex operands are promoted; a real matrix with a complex right-hand side is solved as its real and imaginary parts, without a complex copy of the matrix. On macOS the complex routines use Accelerate's newer LAPACK interface where it is faster (all but `zgeev`), which puts them on par with NumPy.
@@ -226,7 +234,8 @@ the import name is still `peigen`. The unrelated `peigen` project on PyPI is not
 Boost.Python bindings exposing `dense_matrix` / `sparse_matrix` objects and decomposition methods
 (module `libpeigen`), built from source only and never published to PyPI. Not maintained.
 
-[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/TtheBC01/pEigen/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/TtheBC01/pEigen/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/TtheBC01/pEigen/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/TtheBC01/pEigen/compare/v2.0.0...v2.1.0
