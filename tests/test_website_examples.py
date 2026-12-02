@@ -41,13 +41,13 @@ def test_website_example_runs(source, tmp_path):
     script = tmp_path / "example.py"
     script.write_text(source, encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, "-W", "error::FutureWarning", str(script)],
+        [sys.executable, "-X", "faulthandler", "-u", "-W", "error::FutureWarning", str(script)],
         cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=300,
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, f"exit code {result.returncode}\n{result.stdout}\n{result.stderr}"
 
 
 def test_examples_were_found():

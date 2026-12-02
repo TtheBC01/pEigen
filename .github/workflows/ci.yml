@@ -99,6 +99,44 @@ jobs:
       - name: Run tests
         run: python -m pytest -q -m "not benchmark"
 
+      # TEMPORARY: reproduce an intermittent access violation (0xC0000005) in a website example.
+      - name: Stress the website example (diagnostic)
+        if: always()
+        shell: python
+        run: |
+          import os, subprocess, sys, tempfile
+          ops = """
+          rng = np.random.default_rng(0)
+          A = rng.standard_normal((500, 500)) + 50 * np.eye(500)
+          B = rng.standard_normal((500, 3))
+          X = LA.solve(A, B)
+          print(np.allclose(A @ X, B))
+          Q, R = LA.qr(A)
+          U, s, Vt = LA.svd(A)
+          print(s[0] / s[-1], LA.norm(A))
+          """
+          variants = {
+              "peigen": ("import numpy as np\nfrom peigen import linalg as LA\n", {}),
+              "peigen, OPENBLAS_NUM_THREADS=1": ("import numpy as np\nfrom peigen import linalg as LA\n", {"OPENBLAS_NUM_THREADS": "1"}),
+              "numpy only": ("import numpy as np\nfrom numpy import linalg as LA\n", {}),
+              "peigen imported, numpy ops": ("import numpy as np\nimport peigen\nfrom numpy import linalg as LA\n", {}),
+          }
+          import textwrap
+          tmp = tempfile.mkdtemp()
+          for name, (header, env) in variants.items():
+              path = os.path.join(tmp, "ex.py")
+              with open(path, "w") as f:
+                  f.write(header + textwrap.dedent(ops))
+              crashes, first = 0, None
+              for _ in range(150):
+                  r = subprocess.run([sys.executable, "-X", "faulthandler", "-u", path], capture_output=True, text=True, env={**os.environ, **env})
+                  if r.returncode != 0:
+                      crashes += 1
+                      first = first or r
+              print(f"{name}: {crashes}/150 crashed", flush=True)
+              if first:
+                  print(f"  exit code {first.returncode:#x}\n  stdout: {first.stdout!r}\n  stderr:\n{first.stderr}", flush=True)
+
   sdist:
     name: Build and test sdist
     runs-on: ubuntu-latest
