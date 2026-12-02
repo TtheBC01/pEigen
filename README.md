@@ -14,6 +14,7 @@ pEigen is a lightweight Python package that exposes Eigen-powered dense and spar
 - Sparse symmetric eigensolver (`peigen.sparse.eigsh`): thick-restart Lanczos with shift-invert and generalized (`M`) problems, a drop-in for `scipy.sparse.linalg.eigsh`
 - Dense `cholesky`, `lu`, `det`/`slogdet`, `inv`, `lstsq`, `pinv` and `eig` with NumPy/SciPy signatures
 - Dense matrix functions (`expm`, `sqrtm`, `logm`, `fractional_matrix_power`, `cosm`/`sinm`/`coshm`/`sinhm`), `schur` and `hessenberg`, and the generalized symmetric eigenproblem `eigh(a, b)`, as in `scipy.linalg`
+- Type annotations for mypy, pyright and IDEs (`py.typed`), with overloads where the result depends on a flag
 - Prebuilt wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS) and macOS (arm64, x86_64; Accelerate)
 
 ## Installation
@@ -72,6 +73,8 @@ x2 = fac.solve(rhs)
 ## API overview
 
 The dense routines (`peigen.linalg` and the dense `peigen.decomp` classes) take real or complex input and compute in `float64` or `complex128`: ints and `float32` are converted to `float64`, `complex64` to `complex128`, and a real operand paired with a complex one is promoted, as in NumPy. A real matrix with a complex right-hand side (`solve`, `lstsq`, `LU.solve`, `Cholesky.solve`) is solved as its real and imaginary parts, so the matrix needs no complex copy. Complex input uses the LAPACK `z*` routines (or Eigen's complex solvers): `eigh` treats it as Hermitian and returns real eigenvalues, `cholesky` gives `a = L @ L.conj().T`, `svd`'s third factor is `V^H`, `slogdet`'s sign is a complex number of modulus 1, and `lu`'s `P` stays real, as in SciPy. The sparse routines take complex input too; see [`peigen.sparse`](#peigensparse).
+
+The package is typed (it ships `py.typed`). Inputs are annotated as NumPy's `ArrayLike` and string options as `Literal`s, so a misspelled `method=` or `mode=` is a type error. A result whose dtype follows the input is `NDArray[np.float64 | np.complex128]`, since a checker cannot tell real from complex input; results of fixed dtype have it (`eigh`'s eigenvalues and `svd`'s singular values are `NDArray[np.float64]`, `eig`'s output `NDArray[np.complex128]`). Overloads give the shape of the result where a flag changes it: `eigh(..., eigenvectors=False)`, `lu(..., permute_l=True)` and `lu(..., p_indices=True)`, `schur(..., sort=...)` (which adds `sdim`), `hessenberg(..., calc_q=True)` and `sparse.eigsh(..., return_eigenvectors=False)`. SciPy ships no type information, so sparse matrices are `Any`.
 
 pandas `DataFrame` and `Series` objects are accepted wherever an array is, and results are NumPy arrays, as with `numpy.linalg` and `scipy.linalg`. Operands are matched by position, not aligned on their index; to keep labels, wrap the result (`pd.Series(linalg.solve(A, b), index=A.columns)`). `NaN` propagates as in NumPy, and a mixed-dtype frame holding `pd.NA` raises `TypeError`, so drop or fill missing values first. pandas is not a dependency.
 

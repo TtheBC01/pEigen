@@ -33,6 +33,24 @@ Run full suite including slow tests:
 pytest
 ```
 
+## Type checking
+
+The package ships type annotations (`py.typed`); `python/peigen/_core.pyi` describes the compiled
+extension. mypy (strict, except `warn_return_any`, since many of the extension's results are `Any`)
+and pyright check the package from source, with no build needed, along with
+`tests/typing/check_api.py`, which pins the inferred types of the public API with `assert_type`.
+Their settings are in `pyproject.toml`:
+
+```bash
+python -m pip install numpy==2.5.0 scipy==1.18.0 mypy==2.4.1 pyright==1.1.414  # as in CI
+mypy
+pyright
+```
+
+After changing the bindings, regenerate `_core.pyi` as its docstring describes;
+`tests/test_typing.py` fails when its names no longer match the extension's, or when a `Literal`
+option list no longer matches the values the extension accepts.
+
 ## Benchmarks (optional)
 
 Install optional dependencies:
@@ -72,7 +90,7 @@ python -m build
 
 ## CI/CD
 
-- PR and `main` branch testing is in `.github/workflows/ci.yml`.
+- PR and `main` branch testing is in `.github/workflows/ci.yml`, with a type-check job (mypy, pyright).
 - Tagged releases (`v*`) trigger `.github/workflows/release.yml`:
   - builds wheels (CPython 3.10-3.15; Linux x86_64/aarch64, macOS arm64/x86_64)
   - builds sdist

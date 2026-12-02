@@ -61,7 +61,7 @@ build-dir = "build/{wheel_tag}"
 # The Eigen submodule is ~2,000 files (docs, tests, benchmarks); the build only needs the headers
 # (Eigen/, and from contrib/ only MatrixFunctions, for src/bindings/matfuncs.cpp) and its license
 # notices.
-sdist.exclude = ["eigen/", ".github/", "SUMMARY.md"]
+sdist.exclude = ["eigen/", ".github/", ".claude/", "SUMMARY.md"]
 sdist.include = [
   "eigen/Eigen/",
   "eigen/contrib/Eigen/MatrixFunctions",
@@ -107,3 +107,29 @@ environment = { CMAKE_ARGS = "-DBLA_VENDOR=OpenBLAS" }
 [tool.cibuildwheel.macos]
 # Accelerate provides BLAS/LAPACK. x86_64 is cross-compiled on the arm64 runner.
 archs = ["arm64", "x86_64"]
+
+[tool.mypy]
+files = ["python/peigen", "tests/typing"]
+mypy_path = "python"
+python_version = "3.10"
+strict = true
+# The extension's results are Any where pybind11 cannot express them (tuples of arrays, sparse
+# matrices), and the wrappers return them under their documented types.
+warn_return_any = false
+
+[[tool.mypy.overrides]]
+# SciPy ships no type information (scipy-stubs is a separate project).
+module = ["scipy", "scipy.*"]
+ignore_missing_imports = true
+
+[tool.pyright]
+include = ["python/peigen", "tests/typing"]
+extraPaths = ["python"]
+pythonVersion = "3.10"
+typeCheckingMode = "standard"
+# The compiled extension is described by _core.pyi; its binary is not in the source tree.
+reportMissingModuleSource = false
+# Only `# pyright: ignore` comments count for pyright, and one that is no longer needed is an error
+# (tests/typing/check_api.py relies on that to check that bad calls are rejected).
+enableTypeIgnoreComments = false
+reportUnnecessaryTypeIgnoreComment = "error"
