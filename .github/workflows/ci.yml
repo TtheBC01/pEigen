@@ -123,6 +123,7 @@ jobs:
           }
           import textwrap
           tmp = tempfile.mkdtemp()
+          total = 0
           for name, (header, env) in variants.items():
               path = os.path.join(tmp, "ex.py")
               with open(path, "w") as f:
@@ -136,6 +137,8 @@ jobs:
               print(f"{name}: {crashes}/150 crashed", flush=True)
               if first:
                   print(f"  exit code {first.returncode:#x}\n  stdout: {first.stdout!r}\n  stderr:\n{first.stderr}", flush=True)
+              total += crashes
+          sys.exit(1 if total else 0)
 
   sdist:
     name: Build and test sdist
