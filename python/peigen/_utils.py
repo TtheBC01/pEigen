@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any, overload
+
 import numpy as np
 
 
-def _cast(arr: np.ndarray, dtype, name: str) -> np.ndarray:
+def _cast(arr: np.ndarray, dtype: type[np.generic], name: str) -> np.ndarray:
     """``np.asarray(arr, dtype=dtype)``, with a clear error for pandas missing values.
 
     pandas DataFrames and Series convert through ``np.asarray``. Nullable columns (``Int64``,
@@ -31,7 +33,7 @@ def _is_complex(arr: np.ndarray) -> bool:
     return arr.dtype == object and any(isinstance(v, (complex, np.complexfloating)) for v in arr.flat)
 
 
-def as_float64_or_complex128(a, name: str = "input") -> np.ndarray:
+def as_float64_or_complex128(a: Any, name: str = "input") -> np.ndarray:
     """Convert ``a`` to complex128 if it is complex (complex64 included), else to float64."""
     arr = np.asarray(a)
     if _is_complex(arr):
@@ -39,6 +41,10 @@ def as_float64_or_complex128(a, name: str = "input") -> np.ndarray:
     return _cast(arr, np.float64, name)
 
 
+@overload
+def to_complex(a: np.ndarray, b: np.ndarray, /) -> tuple[np.ndarray, np.ndarray]: ...
+@overload
+def to_complex(*arrays: np.ndarray) -> tuple[np.ndarray, ...]: ...
 def to_complex(*arrays: np.ndarray) -> tuple[np.ndarray, ...]:
     """The arrays as complex128 if any of them is complex, else unchanged."""
     if any(np.iscomplexobj(a) for a in arrays):

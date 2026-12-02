@@ -7,12 +7,24 @@ float64 and complex64 to complex128.
 from __future__ import annotations
 
 import inspect
-from typing import NamedTuple
+from typing import Any, Callable, Literal, NamedTuple, SupportsFloat, SupportsIndex, overload
 
 import numpy as np
 
 from . import _core
 from ._utils import as_float64_or_complex128, as_real_columns, combine_real_imag, from_real_columns, to_complex
+
+from ._typing import (
+    Array,
+    ArrayLike,
+    ComplexArray,
+    IndexArray,
+    LapackMethod,
+    NormOrder,
+    RealArray,
+    SchurSort,
+    SvdMethod,
+)
 
 
 class SlogdetResult(NamedTuple):
@@ -25,18 +37,18 @@ class SlogdetResult(NamedTuple):
 class EigResult(NamedTuple):
     """``(eigenvalues, eigenvectors)``, as NumPy's ``eig`` result."""
 
-    eigenvalues: np.ndarray
-    eigenvectors: np.ndarray
+    eigenvalues: ComplexArray
+    eigenvectors: ComplexArray
 
 
-def _as_2d(a) -> np.ndarray:
+def _as_2d(a: ArrayLike) -> np.ndarray:
     arr = as_float64_or_complex128(a)
     if arr.ndim != 2:
         raise ValueError("input must be a 2D array")
     return arr
 
 
-def _as_2d_for_factorization(a) -> np.ndarray:
+def _as_2d_for_factorization(a: ArrayLike) -> np.ndarray:
     arr = as_float64_or_complex128(a)
     if arr.ndim != 2:
         raise ValueError("input must be a 2D array")
@@ -44,7 +56,7 @@ def _as_2d_for_factorization(a) -> np.ndarray:
     return np.asfortranarray(arr)
 
 
-def matmul(a, b):
+def matmul(a: ArrayLike, b: ArrayLike) -> Array:
     """Matrix multiplication for 2D dense arrays."""
     arr_a = as_float64_or_complex128(a, "a")
     arr_b = as_float64_or_complex128(b, "b")
@@ -57,12 +69,12 @@ def matmul(a, b):
         return from_real_columns(_core.matmul(np.ascontiguousarray(arr_a), as_real_columns(arr_b)))
     if a_complex and not b_complex:
         m = arr_a.shape[0]
-        out = _core.matmul(np.concatenate([arr_a.real, arr_a.imag]), np.ascontiguousarray(arr_b))
+        out = _core.matmul(np.concatenate([np.real(arr_a), np.imag(arr_a)]), np.ascontiguousarray(arr_b))
         return combine_real_imag(out[:m], out[m:])
     return _core.matmul(np.ascontiguousarray(arr_a), np.ascontiguousarray(arr_b))
 
 
-def solve(a, b, *, assume_a: str = "gen", method: str = "auto"):
+def solve(a: ArrayLike, b: ArrayLike, *, assume_a: Literal["gen"] = "gen", method: LapackMethod = "auto") -> Array:
     """Solve a x = b for dense matrices."""
     if assume_a != "gen":
         raise ValueError("assume_a currently only supports 'gen'")
@@ -85,22 +97,60 @@ def solve(a, b, *, assume_a: str = "gen", method: str = "auto"):
     return x[:, 0] if squeezed else x
 
 
-def qr(a, *, mode: str = "reduced"):
+def qr(a: ArrayLike, *, mode: Literal["reduced", "complete"] = "reduced") -> tuple[Array, Array]:
     """Compute QR decomposition of a dense matrix."""
     return _core.qr(_as_2d_for_factorization(a), mode)
 
 
-def svd(a, *, full_matrices: bool = False, method: str = "auto"):
+def svd(a: ArrayLike, *, full_matrices: bool = False, method: SvdMethod = "auto") -> tuple[Array, RealArray, Array]:
     """Compute singular value decomposition."""
     return _core.svd(_as_2d_for_factorization(a), full_matrices, method)
 
 
-def svd_compute(a, *, full_matrices: bool = False, method: str = "auto") -> float:
+def svd_compute(a: ArrayLike, *, full_matrices: bool = False, method: SvdMethod = "auto") -> float:
     """Run SVD and return a scalar summary (for compute-only benchmarking)."""
     return _core.svd_compute(_as_2d_for_factorization(a), full_matrices, method)
 
 
-def eigh(a, b=None, *, lower: bool = True, eigenvectors: bool = True, type: int = 1, method: str = "auto"):
+@overload
+def eigh(
+    a: ArrayLike,
+    b: ArrayLike | None = None,
+    *,
+    lower: bool = True,
+    eigenvectors: Literal[True] = True,
+    type: SupportsIndex = 1,
+    method: LapackMethod = "auto",
+) -> tuple[RealArray, Array]: ...
+@overload
+def eigh(
+    a: ArrayLike,
+    b: ArrayLike | None = None,
+    *,
+    lower: bool = True,
+    eigenvectors: Literal[False],
+    type: SupportsIndex = 1,
+    method: LapackMethod = "auto",
+) -> RealArray: ...
+@overload
+def eigh(
+    a: ArrayLike,
+    b: ArrayLike | None = None,
+    *,
+    lower: bool = True,
+    eigenvectors: bool,
+    type: SupportsIndex = 1,
+    method: LapackMethod = "auto",
+) -> tuple[RealArray, Array] | RealArray: ...
+def eigh(
+    a: ArrayLike,
+    b: ArrayLike | None = None,
+    *,
+    lower: bool = True,
+    eigenvectors: bool = True,
+    type: SupportsIndex = 1,
+    method: LapackMethod = "auto",
+) -> tuple[RealArray, Array] | RealArray:
     """Eigenvalues (ascending, always real) and eigenvectors of a symmetric or Hermitian matrix.
 
     Reads the lower triangle (``lower=True``) or the upper one. Returns ``(w, v)``, or ``w`` with
@@ -121,7 +171,14 @@ def eigh(a, b=None, *, lower: bool = True, eigenvectors: bool = True, type: int 
     return _core.eigh_generalized(lhs, rhs, lower, eigenvectors, int(type), method)
 
 
-def eighvals(a, b=None, *, lower: bool = True, type: int = 1, method: str = "auto"):
+def eighvals(
+    a: ArrayLike,
+    b: ArrayLike | None = None,
+    *,
+    lower: bool = True,
+    type: SupportsIndex = 1,
+    method: LapackMethod = "auto",
+) -> RealArray:
     """Eigenvalues of a symmetric/hermitian matrix (or of a generalized problem, see ``eigh``)."""
     if b is not None:
         return eigh(a, b, lower=lower, eigenvectors=False, type=type, method=method)
@@ -129,12 +186,16 @@ def eighvals(a, b=None, *, lower: bool = True, type: int = 1, method: str = "aut
     return _core.eigh(_as_2d(a), lower, False, method)
 
 
-def eigh_compute(a, *, lower: bool = True, method: str = "auto") -> float:
+def eigh_compute(a: ArrayLike, *, lower: bool = True, method: LapackMethod = "auto") -> float:
     """Run a symmetric eigenvalue solve and return a scalar summary (for benchmarking)."""
     return _core.eigh_compute(_as_2d(a), lower, method)
 
 
-def norm(a, ord=None, axis=None, keepdims: bool = False):
+@overload
+def norm(a: ArrayLike, ord: NormOrder = None, axis: None = None, keepdims: Literal[False] = False) -> float: ...
+@overload
+def norm(a: ArrayLike, ord: NormOrder = None, axis: int | tuple[int, int] | None = None, keepdims: bool = False) -> Any: ...
+def norm(a: ArrayLike, ord: NormOrder = None, axis: int | tuple[int, int] | None = None, keepdims: bool = False) -> Any:
     """Norm wrapper with fast path for common Frobenius case."""
     arr = as_float64_or_complex128(a, "a")
     if np.iscomplexobj(arr):
@@ -151,12 +212,19 @@ def norm(a, ord=None, axis=None, keepdims: bool = False):
     return np.linalg.norm(arr, ord=ord, axis=axis, keepdims=keepdims)
 
 
-def eigvalsh(a, b=None, *, lower: bool = True, type: int = 1, method: str = "auto"):
+def eigvalsh(
+    a: ArrayLike,
+    b: ArrayLike | None = None,
+    *,
+    lower: bool = True,
+    type: SupportsIndex = 1,
+    method: LapackMethod = "auto",
+) -> RealArray:
     """Eigenvalues of a symmetric matrix, ascending (alias of ``eighvals``, named as in NumPy)."""
     return eighvals(a, b, lower=lower, type=type, method=method)
 
 
-def cholesky(a, *, upper: bool = False, method: str = "auto"):
+def cholesky(a: ArrayLike, *, upper: bool = False, method: LapackMethod = "auto") -> Array:
     """Cholesky factor of a symmetric (Hermitian) positive definite matrix, as ``numpy.linalg.cholesky``.
 
     Returns lower-triangular ``L`` with ``a = L @ L.conj().T``, reading only the lower triangle of
@@ -166,7 +234,25 @@ def cholesky(a, *, upper: bool = False, method: str = "auto"):
     return _core.cholesky(_as_2d(a), upper, method)[0]
 
 
-def lu(a, *, permute_l: bool = False, p_indices: bool = False, method: str = "auto"):
+@overload
+def lu(
+    a: ArrayLike, *, permute_l: Literal[False] = False, p_indices: Literal[False] = False, method: LapackMethod = "auto"
+) -> tuple[RealArray, Array, Array]: ...
+@overload
+def lu(
+    a: ArrayLike, *, permute_l: Literal[False] = False, p_indices: Literal[True], method: LapackMethod = "auto"
+) -> tuple[IndexArray, Array, Array]: ...
+@overload
+def lu(
+    a: ArrayLike, *, permute_l: Literal[True], p_indices: bool = False, method: LapackMethod = "auto"
+) -> tuple[Array, Array]: ...
+@overload
+def lu(
+    a: ArrayLike, *, permute_l: bool = False, p_indices: bool = False, method: LapackMethod = "auto"
+) -> tuple[RealArray | IndexArray, Array, Array] | tuple[Array, Array]: ...
+def lu(
+    a: ArrayLike, *, permute_l: bool = False, p_indices: bool = False, method: LapackMethod = "auto"
+) -> tuple[RealArray | IndexArray, Array, Array] | tuple[Array, Array]:
     """LU factorization with partial pivoting, as ``scipy.linalg.lu``, for any ``(m, n)`` matrix.
 
     Returns ``(P, L, U)`` with ``a = P @ L @ U``: ``P`` an ``(m, m)`` permutation matrix, ``L``
@@ -178,12 +264,12 @@ def lu(a, *, permute_l: bool = False, p_indices: bool = False, method: str = "au
     return _core.lu(_as_2d(a), permute_l, p_indices, method)
 
 
-def det(a, *, method: str = "auto") -> float | complex:
+def det(a: ArrayLike, *, method: LapackMethod = "auto") -> float | complex:
     """Determinant of a square matrix, from its LU factorization (as ``numpy.linalg.det``)."""
     return _core.det(_as_2d(a), method)
 
 
-def slogdet(a, *, method: str = "auto"):
+def slogdet(a: ArrayLike, *, method: LapackMethod = "auto") -> SlogdetResult:
     """``(sign, logabsdet)`` of a square matrix, as ``numpy.linalg.slogdet``.
 
     ``sign * exp(logabsdet)`` is the determinant, without overflow or underflow. ``sign`` is +-1 for
@@ -194,7 +280,7 @@ def slogdet(a, *, method: str = "auto"):
     return SlogdetResult(*_core.slogdet(_as_2d(a), method))
 
 
-def inv(a, *, method: str = "auto"):
+def inv(a: ArrayLike, *, method: LapackMethod = "auto") -> Array:
     """Inverse of a square matrix, as ``numpy.linalg.inv``.
 
     Raises ``numpy.linalg.LinAlgError`` only for an exactly singular matrix (a zero pivot), as
@@ -203,7 +289,9 @@ def inv(a, *, method: str = "auto"):
     return _core.inv(_as_2d(a), method)
 
 
-def lstsq(a, b, rcond=None, *, method: str = "auto"):
+def lstsq(
+    a: ArrayLike, b: ArrayLike, rcond: float | None = None, *, method: LapackMethod = "auto"
+) -> tuple[Array, RealArray, int, RealArray]:
     """Minimum-norm least-squares solution of ``a x = b``, as ``numpy.linalg.lstsq``.
 
     Returns ``(x, residuals, rank, s)``. Singular values ``<= rcond * max(s)`` are treated as zero;
@@ -222,22 +310,21 @@ def lstsq(a, b, rcond=None, *, method: str = "auto"):
         raise ValueError("b must be 1D or 2D")
     if rhs2.shape[0] != lhs.shape[0]:
         raise ValueError(f"a and b shape mismatch: a has {lhs.shape[0]} rows, b has {rhs2.shape[0]}")
-    if rcond is None:
-        rcond = np.finfo(np.float64).eps * max(lhs.shape)
+    cutoff = float(np.finfo(np.float64).eps * max(lhs.shape)) if rcond is None else float(rcond)
     if np.iscomplexobj(rhs2) and not np.iscomplexobj(lhs):
         # Real matrix, complex right-hand side: the minimum-norm solution is linear in b, so solve
         # for the real and imaginary parts together as 2k interleaved real columns.
-        x2, res2, rank, s = _core.lstsq(lhs, as_real_columns(rhs2), float(rcond), method)
+        x2, res2, rank, s = _core.lstsq(lhs, as_real_columns(rhs2), cutoff, method)
         x = from_real_columns(x2)
         residuals = res2.reshape(-1, 2).sum(axis=1)  # |r|^2 = |Re r|^2 + |Im r|^2
     else:
-        x, residuals, rank, s = _core.lstsq(*to_complex(lhs, rhs2), float(rcond), method)
+        x, residuals, rank, s = _core.lstsq(*to_complex(lhs, rhs2), cutoff, method)
     if squeezed:
         x = x[:, 0]
     return x, residuals, int(rank), s
 
 
-def pinv(a, rcond=None, hermitian: bool = False):
+def pinv(a: ArrayLike, rcond: float | None = None, hermitian: bool = False) -> Array:
     """Moore-Penrose pseudo-inverse, as ``numpy.linalg.pinv``.
 
     Singular values ``<= rcond * max(s)`` are treated as zero (default ``rcond=1e-15``, NumPy's).
@@ -261,7 +348,7 @@ def pinv(a, rcond=None, hermitian: bool = False):
     return (vt[keep].conj().T / s[keep]) @ u[:, keep].conj().T
 
 
-def eig(a, *, method: str = "auto"):
+def eig(a: ArrayLike, *, method: LapackMethod = "auto") -> EigResult:
     """Eigenvalues and right eigenvectors of a general square matrix, as ``numpy.linalg.eig``.
 
     Returns a named tuple ``(eigenvalues, eigenvectors)`` with
@@ -274,7 +361,7 @@ def eig(a, *, method: str = "auto"):
     return EigResult(w.astype(np.complex128, copy=False), v.astype(np.complex128, copy=False))
 
 
-def eigvals(a, *, method: str = "auto"):
+def eigvals(a: ArrayLike, *, method: LapackMethod = "auto") -> ComplexArray:
     """Eigenvalues of a general square matrix, as ``numpy.linalg.eigvals``: always complex."""
     return _core.eig(_as_2d(a), False, method).astype(np.complex128, copy=False)
 
@@ -291,7 +378,7 @@ _SCHUR_SORTS = {
 }
 
 
-def _required_positional_args(fn) -> int:
+def _required_positional_args(fn: Callable[..., object]) -> int:
     """How many positional arguments ``fn`` needs: a ufunc's ``nin``, else the positional parameters
     without defaults (``lambda w, thr=1.0: ...`` takes one), or 2 for ``*args``."""
     if isinstance(fn, np.ufunc):
@@ -306,7 +393,21 @@ def _required_positional_args(fn) -> int:
     return sum(1 for p in params if p.kind in kinds and p.default is inspect.Parameter.empty)
 
 
-def schur(a, output: str = "real", *, sort=None, method: str = "auto"):
+@overload
+def schur(
+    a: ArrayLike, output: Literal["real", "complex", "r", "c"] = "real", *, sort: None = None, method: LapackMethod = "auto"
+) -> tuple[Array, Array]: ...
+@overload
+def schur(
+    a: ArrayLike, output: Literal["real", "complex", "r", "c"] = "real", *, sort: SchurSort, method: LapackMethod = "auto"
+) -> tuple[Array, Array, int]: ...
+def schur(
+    a: ArrayLike,
+    output: Literal["real", "complex", "r", "c"] = "real",
+    *,
+    sort: SchurSort | None = None,
+    method: LapackMethod = "auto",
+) -> tuple[Array, Array] | tuple[Array, Array, int]:
     """Schur decomposition ``a = z @ t @ z.conj().T``, as ``scipy.linalg.schur``.
 
     ``z`` is unitary. ``t`` is upper triangular (``output='complex'``, or complex ``a``) or, for
@@ -321,8 +422,8 @@ def schur(a, output: str = "real", *, sort=None, method: str = "auto"):
     abbreviated ``'r'`` / ``'c'``, as in SciPy. LAPACK ``gees`` (sorting with ``trsen``, which needs
     LAPACK); ``method='eigen'`` uses Eigen's ``RealSchur`` / ``ComplexSchur``.
     """
-    output = {"r": "real", "c": "complex"}.get(output, output)
-    if output not in ("real", "complex"):
+    kind = {"r": "real", "c": "complex"}.get(output, output)
+    if kind not in ("real", "complex"):
         raise ValueError("output must be 'real' or 'complex'")
     if sort is not None:
         if not callable(sort) and not (isinstance(sort, str) and sort in _SCHUR_SORTS):
@@ -330,7 +431,7 @@ def schur(a, output: str = "real", *, sort=None, method: str = "auto"):
         if method == "eigen":
             raise ValueError("schur sort requires method='lapack' (or 'auto')")
     arr = _as_2d_for_factorization(a)
-    if output == "complex" and not np.iscomplexobj(arr):
+    if kind == "complex" and not np.iscomplexobj(arr):
         arr = arr.astype(np.complex128, order="F")
     t, z, w = _core.schur(arr, method)
     if sort is None:
@@ -346,7 +447,13 @@ def schur(a, output: str = "real", *, sort=None, method: str = "auto"):
     return _core.schur_reorder(t, z, select)
 
 
-def hessenberg(a, calc_q: bool = False, *, method: str = "auto"):
+@overload
+def hessenberg(a: ArrayLike, calc_q: Literal[False] = False, *, method: LapackMethod = "auto") -> Array: ...
+@overload
+def hessenberg(a: ArrayLike, calc_q: Literal[True], *, method: LapackMethod = "auto") -> tuple[Array, Array]: ...
+@overload
+def hessenberg(a: ArrayLike, calc_q: bool = False, *, method: LapackMethod = "auto") -> Array | tuple[Array, Array]: ...
+def hessenberg(a: ArrayLike, calc_q: bool = False, *, method: LapackMethod = "auto") -> Array | tuple[Array, Array]:
     """Hessenberg form ``a = q @ h @ q.conj().T``, as ``scipy.linalg.hessenberg``.
 
     ``h`` is zero below the first subdiagonal and ``q`` is unitary. Returns ``h``, or ``(h, q)`` with
@@ -361,7 +468,7 @@ def hessenberg(a, calc_q: bool = False, *, method: str = "auto"):
 # --------------------------------------------------------------------------------------------
 
 
-def expm(a, *, method: str = "auto"):
+def expm(a: ArrayLike, *, method: LapackMethod = "auto") -> Array:
     """Matrix exponential, as ``scipy.linalg.expm``.
 
     Eigen's scaling-and-squaring Pade approximant (Higham 2005), with the solve done by LAPACK; the
@@ -370,29 +477,29 @@ def expm(a, *, method: str = "auto"):
     return _core.expm(_as_2d_for_factorization(a), method)
 
 
-def sqrtm(a, *, method: str = "auto"):
+def sqrtm(a: ArrayLike, *, method: LapackMethod = "auto") -> Array:
     """Principal matrix square root ``x`` with ``x @ x == a``, as ``scipy.linalg.sqrtm``.
 
     Real ``a`` gives a real result unless it has a negative real eigenvalue, then a complex one.
     Raises ``numpy.linalg.LinAlgError`` for an exactly singular matrix that has no square root (such
-    as ``[[0, 1], [0, 0]]``); a nearly singular one gives a large, inaccurate result. From the Schur form, with Eigen's quasi-triangular square root for real
-    ``a``.
+    as ``[[0, 1], [0, 0]]``); a nearly singular one gives a large, inaccurate result. From the Schur
+    form, with Eigen's quasi-triangular square root for real ``a``.
     """
     return _core.sqrtm(_as_2d_for_factorization(a), method)
 
 
-def logm(a, *, method: str = "auto"):
+def logm(a: ArrayLike, *, method: LapackMethod = "auto") -> Array:
     """Principal matrix logarithm, the inverse of ``expm``, as ``scipy.linalg.logm``.
 
     Real ``a`` gives a real result unless it has a negative real eigenvalue, then a complex one.
     Raises ``numpy.linalg.LinAlgError`` for an exactly singular matrix, which has no logarithm (SciPy
-    warns and returns an approximation instead); a nearly singular one gives large entries. Eigen's inverse scaling and squaring algorithm on the Schur
-    form.
+    warns and returns an approximation instead); a nearly singular one gives large entries. Eigen's
+    inverse scaling and squaring algorithm on the Schur form.
     """
     return _core.logm(_as_2d_for_factorization(a), method)
 
 
-def fractional_matrix_power(a, t, *, method: str = "auto"):
+def fractional_matrix_power(a: ArrayLike, t: SupportsFloat, *, method: LapackMethod = "auto") -> Array:
     """Principal power ``a ** t`` for a real exponent ``t``, as ``scipy.linalg.fractional_matrix_power``.
 
     An integer ``t`` multiplies powers of ``a`` (of its inverse for ``t < 0``; LinAlgError if ``a``
@@ -404,42 +511,42 @@ def fractional_matrix_power(a, t, *, method: str = "auto"):
     return _core.fractional_matrix_power(_as_2d_for_factorization(a), float(t), method)
 
 
-def _as_square(a, routine: str) -> np.ndarray:
+def _as_square(a: ArrayLike, routine: str) -> np.ndarray:
     arr = _as_2d_for_factorization(a)
     if arr.shape[0] != arr.shape[1]:
         raise ValueError(f"{routine} requires a square matrix")
     return arr
 
 
-def _expm_pair(a, method, routine):
+def _expm_pair(a: ArrayLike, method: LapackMethod, routine: str) -> tuple[np.ndarray, np.ndarray]:
     """``(a, expm(1j a))``: all cosm and sinm need for real ``a``; complex ``a`` also needs expm(-1j a)."""
     arr = _as_square(a, routine)
     return arr, _core.expm(np.asfortranarray(1j * arr), method)
 
 
-def cosm(a, *, method: str = "auto"):
+def cosm(a: ArrayLike, *, method: LapackMethod = "auto") -> Array:
     """Matrix cosine, as ``scipy.linalg.cosm``: ``Re expm(1j a)`` for real ``a``."""
     arr, e = _expm_pair(a, method, "cosm")
     if not np.iscomplexobj(arr):
-        return np.ascontiguousarray(e.real)
+        return np.ascontiguousarray(np.real(e))
     return 0.5 * (e + _core.expm(np.asfortranarray(-1j * arr), method))
 
 
-def sinm(a, *, method: str = "auto"):
+def sinm(a: ArrayLike, *, method: LapackMethod = "auto") -> Array:
     """Matrix sine, as ``scipy.linalg.sinm``: ``Im expm(1j a)`` for real ``a``."""
     arr, e = _expm_pair(a, method, "sinm")
     if not np.iscomplexobj(arr):
-        return np.ascontiguousarray(e.imag)
+        return np.ascontiguousarray(np.imag(e))
     return -0.5j * (e - _core.expm(np.asfortranarray(-1j * arr), method))
 
 
-def coshm(a, *, method: str = "auto"):
+def coshm(a: ArrayLike, *, method: LapackMethod = "auto") -> Array:
     """Matrix hyperbolic cosine ``(expm(a) + expm(-a)) / 2``, as ``scipy.linalg.coshm``."""
     arr = _as_square(a, "coshm")
     return 0.5 * (_core.expm(arr, method) + _core.expm(np.asfortranarray(-arr), method))
 
 
-def sinhm(a, *, method: str = "auto"):
+def sinhm(a: ArrayLike, *, method: LapackMethod = "auto") -> Array:
     """Matrix hyperbolic sine ``(expm(a) - expm(-a)) / 2``, as ``scipy.linalg.sinhm``."""
     arr = _as_square(a, "sinhm")
     return 0.5 * (_core.expm(arr, method) - _core.expm(np.asfortranarray(-arr), method))

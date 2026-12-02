@@ -2,14 +2,32 @@
 
 from __future__ import annotations
 
+from typing import TypedDict, cast
+
 from . import _core, decomp, linalg, sparse
+
+
+class BuildConfig(TypedDict):
+    """The result of :func:`build_config`."""
+
+    version: str
+    eigen_version: str
+    build_type: str
+    blas_enabled: bool
+    blas_backend: str
+    lapack_enabled: bool
+    lapack_backend: str
+    openmp_enabled: bool
+    vectorization_enabled: bool
+    eigen_mpl2_only: bool
+
 
 #: The installed pEigen version (PEP 440), compiled into the extension at build time.
 __version__: str = _core.build_config()["version"]
 
-def build_config() -> dict:
+def build_config() -> BuildConfig:
     """Return compile-time build configuration for this extension."""
-    return dict(_core.build_config())
+    return cast(BuildConfig, dict(_core.build_config()))
 
 
 def show_build_config() -> None:

@@ -9,14 +9,38 @@ imaginary parts as separate columns, so it costs about two real solves rather th
 from __future__ import annotations
 
 import warnings
+from types import ModuleType
+from typing import Any, Literal, SupportsIndex, TypedDict, cast, overload
 
 import numpy as np
 
 from . import _core
 from ._utils import as_float64_or_complex128, as_real_columns, from_real_columns
 
+from ._typing import (
+    Array,
+    ArrayLike,
+    CholeskyMode,
+    IndexArray,
+    IterativeMethod,
+    LeastSquaresMethod,
+    Ordering,
+    Preconditioner,
+    RealArray,
+    SolveMethod,
+    SparseMatrix,
+    Which,
+)
 
-def _require_scipy():
+class SolveStats(TypedDict):
+    """The result of :func:`solve_stats`."""
+
+    iterations: int
+    error: float
+    residual: float
+
+
+def _require_scipy() -> ModuleType:
     try:
         import scipy.sparse as sp
     except ImportError as exc:  # pragma: no cover - exercised in tests
@@ -26,7 +50,7 @@ def _require_scipy():
     return sp
 
 
-def _as_sparse(a, name: str = "a"):
+def _as_sparse(a: Any, name: str = "a") -> SparseMatrix:
     """``a`` as a SciPy sparse matrix (dense input is converted to CSC)."""
     sp = _require_scipy()
     if sp.issparse(a):
@@ -34,11 +58,11 @@ def _as_sparse(a, name: str = "a"):
     return sp.csc_matrix(as_float64_or_complex128(a, name))
 
 
-def _is_complex(a) -> bool:
-    return a.dtype.kind == "c"
+def _is_complex(a: SparseMatrix) -> bool:
+    return bool(a.dtype.kind == "c")
 
 
-def _real_scalar(value, name: str) -> float:
+def _real_scalar(value: Any, name: str) -> float:
     """``float(value)``, refusing a complex value (``float`` would drop a NumPy complex scalar's
     imaginary part with only a warning)."""
     if np.iscomplexobj(value):
@@ -55,7 +79,7 @@ class _Rhs:
     independent right-hand sides. :meth:`result` undoes both the interleaving and a 1-D ``b``.
     """
 
-    def __init__(self, b, matrix_is_complex: bool, name: str = "b"):
+    def __init__(self, b: ArrayLike, matrix_is_complex: bool, name: str = "b") -> None:
         rhs = as_float64_or_complex128(b, name)
         if rhs.ndim not in (1, 2):
             raise ValueError("rhs must be a 1D or 2D array")
@@ -70,7 +94,7 @@ class _Rhs:
         else:
             self.array = np.ascontiguousarray(rhs)
 
-    def result(self, x):
+    def result(self, x: np.ndarray) -> Array:
         if self.interleaved:
             x = from_real_columns(x)
         return x[:, 0] if self.squeezed else x
@@ -88,7 +112,7 @@ def _warn_cg_ilu(method: str, preconditioner: str) -> None:
         )
 
 
-def spmm(a, b):
+def spmm(a: SparseMatrix, b: ArrayLike) -> Array:
     """Multiply sparse matrix `a` by dense 2-D matrix `b`; complex if either is."""
     a = _as_sparse(a)
     b = as_float64_or_complex128(b, "b")
@@ -98,23 +122,23 @@ def spmm(a, b):
     return rhs.result(_core.spmm(a, rhs.array))
 
 
-def spspmm(a, b):
+def spspmm(a: SparseMatrix, b: SparseMatrix) -> SparseMatrix:
     """Multiply sparse matrix `a` by sparse matrix `b`; complex if either is."""
     return _core.spspmm(_as_sparse(a), _as_sparse(b, "b"))
 
 
 def solve(
-    a,
-    b,
+    a: SparseMatrix,
+    b: ArrayLike,
     *,
-    method: str = "auto",
+    method: SolveMethod = "auto",
     tol: float = 1e-8,
-    maxiter: int | None = None,
-    preconditioner: str = "none",
-    ilu_fill_factor: int = 10,
+    maxiter: SupportsIndex | None = None,
+    preconditioner: Preconditioner = "none",
+    ilu_fill_factor: SupportsIndex = 10,
     ilu_drop_tol: float = 1e-4,
-    restart: int = 30,
-):
+    restart: SupportsIndex = 30,
+) -> Array:
     """Solve sparse linear system a x = b.
 
     ``method`` is a direct solver, ``"auto"``/``"lu"`` (SparseLU) or ``"cholesky"`` (SimplicialLDLT;
@@ -170,17 +194,17 @@ def solve(
 
 
 def solve_stats(
-    a,
-    b,
+    a: SparseMatrix,
+    b: ArrayLike,
     *,
-    method: str = "cg",
+    method: IterativeMethod = "cg",
     tol: float = 1e-8,
-    maxiter: int | None = None,
-    preconditioner: str = "none",
-    ilu_fill_factor: int = 10,
+    maxiter: SupportsIndex | None = None,
+    preconditioner: Preconditioner = "none",
+    ilu_fill_factor: SupportsIndex = 10,
     ilu_drop_tol: float = 1e-4,
-    restart: int = 30,
-):
+    restart: SupportsIndex = 30,
+) -> SolveStats:
     """Run an iterative solve and return ``{"iterations", "error", "residual"}``.
 
     ``method`` is ``"cg"``, ``"minres"``, ``"gmres"`` or ``"bicgstab"``. ``iterations`` counts all
@@ -191,13 +215,13 @@ def solve_stats(
     """
     a = _as_sparse(a)
     _warn_cg_ilu(method, preconditioner)
-    b = as_float64_or_complex128(b, "b")
-    if np.iscomplexobj(b) and not _is_complex(a):
+    b_arr = as_float64_or_complex128(b, "b")
+    if np.iscomplexobj(b_arr) and not _is_complex(a):
         a = a.astype(np.complex128)
-    rhs = _Rhs(b, _is_complex(a))
+    rhs = _Rhs(b_arr, _is_complex(a))
     if not rhs.squeezed and rhs.array.shape[1] != 1:
         raise ValueError("solve_stats requires a single RHS column")
-    return _core.sparse_solve_stats(
+    stats = _core.sparse_solve_stats(
         a,
         rhs.array,
         method,
@@ -208,6 +232,7 @@ def solve_stats(
         ilu_drop_tol,
         int(restart),
     )
+    return cast("SolveStats", stats)
 
 
 class SparseFactorized:
@@ -217,7 +242,7 @@ class SparseFactorized:
     sides. ``b`` may be 1D (returns 1D) or 2D with one system per column (returns 2D).
     """
 
-    def __init__(self, a, *, method: str = "auto"):
+    def __init__(self, a: SparseMatrix, *, method: Literal["auto"] = "auto") -> None:
         if method != "auto":
             raise ValueError("only method='auto' is currently supported")
         a = _as_sparse(a)
@@ -226,19 +251,20 @@ class SparseFactorized:
 
     @property
     def shape(self) -> tuple[int, int]:
-        return tuple(self._impl.shape)
+        return self._impl.shape
 
     @property
-    def dtype(self) -> np.dtype:
+    def dtype(self) -> np.dtype[np.float64 | np.complex128]:
         """``complex128`` if the factored matrix is complex, else ``float64``."""
         return np.dtype(np.complex128 if self._complex else np.float64)
 
-    def solve(self, b):
+    def solve(self, b: ArrayLike) -> Array:
+        """Solve ``a x = b``; ``b`` may be 1D or 2D (one system per column)."""
         rhs = _Rhs(b, self._complex)
         return rhs.result(self._impl.solve(rhs.array))
 
 
-def factorize(a, *, method: str = "auto") -> SparseFactorized:
+def factorize(a: SparseMatrix, *, method: Literal["auto"] = "auto") -> SparseFactorized:
     """Factorize sparse matrix and return reusable solver object."""
     return SparseFactorized(a, method=method)
 
@@ -279,14 +305,24 @@ class SparseCholesky:
     not positive definite, or a zero or non-finite pivot).
     """
 
-    def __init__(self, a, *, mode: str = "ldlt", ordering: str = "amd", lower: bool = True, shift: float = 0.0):
+    def __init__(
+        self,
+        a: SparseMatrix,
+        *,
+        mode: CholeskyMode = "ldlt",
+        ordering: Ordering = "amd",
+        lower: bool = True,
+        shift: float = 0.0,
+    ) -> None:
         self._lower = bool(lower)
         a = _as_sparse(a)
         self._complex = _is_complex(a)
         cls = _core.SparseCholeskyComplex if self._complex else _core.SparseCholesky
-        self._impl = cls(self._prepare(a), mode, ordering, _real_scalar(shift, "shift"))
+        self._impl: _core.SparseCholesky | _core.SparseCholeskyComplex = cls(
+            self._prepare(a), mode, ordering, _real_scalar(shift, "shift")
+        )
 
-    def _prepare(self, a):
+    def _prepare(self, a: SparseMatrix) -> SparseMatrix:
         a = _as_sparse(a)
         if _is_complex(a) and not self._complex:
             raise TypeError("a is complex but this factorization is real; create a new one with cholesky()")
@@ -297,13 +333,13 @@ class SparseCholesky:
         return a.T.conj() if _is_complex(a) else a.T
 
     @property
-    def dtype(self) -> np.dtype:
+    def dtype(self) -> np.dtype[np.float64 | np.complex128]:
         """``complex128`` if the factored matrix is complex, else ``float64``."""
         return np.dtype(np.complex128 if self._complex else np.float64)
 
     @property
     def shape(self) -> tuple[int, int]:
-        return tuple(self._impl.shape)
+        return self._impl.shape
 
     @property
     def mode(self) -> str:
@@ -326,9 +362,10 @@ class SparseCholesky:
     def inertia(self) -> tuple[int, int, int]:
         """``(positive, negative, zero)`` eigenvalue counts of ``A + shift*I``, read off the pivots of
         ``D`` (Sylvester's law of inertia)."""
-        return tuple(int(v) for v in self._impl.inertia)
+        positive, negative, zero = (int(v) for v in self._impl.inertia)
+        return positive, negative, zero
 
-    def L(self):
+    def L(self) -> SparseMatrix:
         """The lower-triangular factor ``L`` as a SciPy CSC matrix, in pivot order.
 
         With ``p = self.P()`` and ``As = A + shift*I``: ``As[p][:, p] == L @ D @ L.T`` (``L.conj().T``
@@ -338,7 +375,7 @@ class SparseCholesky:
         """
         return self._impl.L()
 
-    def D(self):
+    def D(self) -> SparseMatrix:
         """The middle factor ``D`` as a SciPy CSC matrix (see :meth:`L`).
 
         Diagonal for ``"ldlt"``; block diagonal with 1x1 and 2x2 blocks for ``"multifrontal"``; the
@@ -346,7 +383,7 @@ class SparseCholesky:
         """
         return self._impl.D()
 
-    def P(self):
+    def P(self) -> IndexArray:
         """The fill-reducing permutation as an index array ``p`` (pivot ``k`` is row ``p[k]``).
 
         ``As[p][:, p] == L @ D @ L.T`` (``L.conj().T`` for complex ``A``), the convention of
@@ -358,12 +395,12 @@ class SparseCholesky:
         """
         return self._impl.P()
 
-    def solve(self, b):
+    def solve(self, b: ArrayLike) -> Array:
         """Solve ``(A + shift*I) x = b``; ``b`` may be 1D or 2D (one system per column)."""
         rhs = _Rhs(b, self._complex)
         return rhs.result(self._impl.solve(rhs.array))
 
-    def refactorize(self, a, *, shift: float | None = None) -> "SparseCholesky":
+    def refactorize(self, a: SparseMatrix, *, shift: float | None = None) -> SparseCholesky:
         """Recompute the numeric factorization for new values with the *same* sparsity pattern.
 
         Reuses the symbolic analysis (ordering and elimination tree), which is typically much
@@ -379,7 +416,8 @@ class SparseCholesky:
 
         The determinant of a Hermitian matrix is real, so ``sign`` is ``-1.0``, ``0.0`` or ``1.0``
         for complex ``A`` too."""
-        return tuple(self._impl.slogdet())
+        sign, logabsdet = self._impl.slogdet()
+        return float(sign), float(logabsdet)
 
     def logdet(self) -> float:
         """Return ``log(det(A + shift*I))``; raises ``ValueError`` if the determinant is not positive."""
@@ -389,7 +427,14 @@ class SparseCholesky:
         return logabsdet
 
 
-def cholesky(a, *, mode: str = "ldlt", ordering: str = "amd", lower: bool = True, shift: float = 0.0) -> SparseCholesky:
+def cholesky(
+    a: SparseMatrix,
+    *,
+    mode: CholeskyMode = "ldlt",
+    ordering: Ordering = "amd",
+    lower: bool = True,
+    shift: float = 0.0,
+) -> SparseCholesky:
     """Factorize a sparse symmetric matrix; see :class:`SparseCholesky`."""
     return SparseCholesky(a, mode=mode, ordering=ordering, lower=lower, shift=shift)
 
@@ -428,20 +473,22 @@ class SparseLeastSquares:
     A complex ``A`` uses ``A^H`` wherever ``A^T`` appears above; ``damp`` stays real.
     """
 
-    def __init__(self, a, *, method: str = "augmented", damp: float = 0.0):
+    def __init__(self, a: SparseMatrix, *, method: LeastSquaresMethod = "augmented", damp: float = 0.0) -> None:
         a = _as_sparse(a)
         self._complex = _is_complex(a)
         cls = _core.SparseLeastSquaresComplex if self._complex else _core.SparseLeastSquares
-        self._impl = cls(a, method, _real_scalar(damp, "damp"), 0.0)
+        self._impl: _core.SparseLeastSquares | _core.SparseLeastSquaresComplex = cls(
+            a, method, _real_scalar(damp, "damp"), 0.0
+        )
 
     @property
-    def dtype(self) -> np.dtype:
+    def dtype(self) -> np.dtype[np.float64 | np.complex128]:
         """``complex128`` if ``A`` is complex, else ``float64``."""
         return np.dtype(np.complex128 if self._complex else np.float64)
 
     @property
     def shape(self) -> tuple[int, int]:
-        return tuple(self._impl.shape)
+        return self._impl.shape
 
     @property
     def method(self) -> str:
@@ -460,9 +507,10 @@ class SparseLeastSquares:
     def rank(self) -> int | None:
         """Numerical rank of ``A`` (or ``[A; damp*I]``) found by ``method="qr"``; ``None`` for the
         other methods, which require full rank (or ``damp > 0``)."""
-        return self._impl.rank
+        rank = self._impl.rank
+        return None if rank is None else int(rank)
 
-    def solve(self, b, *, refine: bool = True):
+    def solve(self, b: ArrayLike, *, refine: bool = True) -> Array:
         """Return ``x`` minimizing ``||A x - b||^2 + damp^2 ||x||^2``.
 
         ``b`` has shape ``(m,)`` (returns ``(n,)``) or ``(m, k)`` (returns ``(n, k)``, one problem
@@ -474,7 +522,9 @@ class SparseLeastSquares:
         return rhs.result(self._impl.solve(rhs.array, bool(refine)))
 
 
-def lstsq(a, b, *, method: str = "augmented", damp: float = 0.0, refine: bool = True):
+def lstsq(
+    a: SparseMatrix, b: ArrayLike, *, method: LeastSquaresMethod = "augmented", damp: float = 0.0, refine: bool = True
+) -> Array:
     """Solve the sparse least-squares problem ``min ||a x - b||^2 + damp^2 ||x||^2``.
 
     One-shot form of :class:`SparseLeastSquares` (see it for ``method``, ``damp`` and errors).
@@ -482,18 +532,58 @@ def lstsq(a, b, *, method: str = "augmented", damp: float = 0.0, refine: bool = 
     return SparseLeastSquares(a, method=method, damp=damp).solve(b, refine=refine)
 
 
+@overload
 def eigsh(
-    a,
-    k: int = 6,
-    M=None,
+    a: SparseMatrix,
+    k: SupportsIndex = 6,
+    M: SparseMatrix | None = None,
     sigma: float | None = None,
-    which: str = "LM",
-    v0=None,
-    ncv: int | None = None,
-    maxiter: int | None = None,
+    which: Which = "LM",
+    v0: ArrayLike | None = None,
+    ncv: SupportsIndex | None = None,
+    maxiter: SupportsIndex | None = None,
+    tol: float = 0.0,
+    return_eigenvectors: Literal[True] = True,
+) -> tuple[RealArray, Array]: ...
+@overload
+def eigsh(
+    a: SparseMatrix,
+    k: SupportsIndex = 6,
+    M: SparseMatrix | None = None,
+    sigma: float | None = None,
+    which: Which = "LM",
+    v0: ArrayLike | None = None,
+    ncv: SupportsIndex | None = None,
+    maxiter: SupportsIndex | None = None,
+    tol: float = 0.0,
+    *,
+    return_eigenvectors: Literal[False],
+) -> RealArray: ...
+@overload
+def eigsh(
+    a: SparseMatrix,
+    k: SupportsIndex = 6,
+    M: SparseMatrix | None = None,
+    sigma: float | None = None,
+    which: Which = "LM",
+    v0: ArrayLike | None = None,
+    ncv: SupportsIndex | None = None,
+    maxiter: SupportsIndex | None = None,
     tol: float = 0.0,
     return_eigenvectors: bool = True,
-):
+) -> tuple[RealArray, Array] | RealArray: ...
+def eigsh(
+    a: SparseMatrix,
+    k: SupportsIndex = 6,
+    M: SparseMatrix | None = None,
+    sigma: float | None = None,
+    which: Which = "LM",
+    v0: ArrayLike | None = None,
+    ncv: SupportsIndex | None = None,
+    maxiter: SupportsIndex | None = None,
+    tol: float = 0.0,
+    return_eigenvectors: bool = True,
+) -> tuple[RealArray, Array] | RealArray:
     """``k`` eigenvalues and eigenvectors of a sparse symmetric (or Hermitian) matrix, as
     ``scipy.sparse.linalg.eigsh``.
 
@@ -529,32 +619,29 @@ def eigsh(
         raise ValueError(f"a must be a square matrix, got shape {a.shape}")
     n = a.shape[0]
     k = int(k)
-    if ncv is None:
-        ncv = min(n, max(2 * k + 1, 20))
-    if maxiter is None:
-        maxiter = min(10 * n, 2**31 - 1)
-    if v0 is not None:
-        v0 = np.ascontiguousarray(as_float64_or_complex128(v0, "v0"))
+    basis = min(n, max(2 * k + 1, 20)) if ncv is None else ncv
+    restarts = min(10 * n, 2**31 - 1) if maxiter is None else maxiter
+    start = None if v0 is None else np.ascontiguousarray(as_float64_or_complex128(v0, "v0"))
     return _core.eigsh(
         a,
         M,
         None if sigma is None else _real_scalar(sigma, "sigma"),
         k,
         which,
-        v0,
-        int(ncv),
-        int(maxiter),
+        start,
+        int(basis),
+        int(restarts),
         _real_scalar(tol, "tol"),
         bool(return_eigenvectors),
     )
 
 
-def to_dense(a):
+def to_dense(a: SparseMatrix) -> Array:
     """Convert sparse matrix to a dense ndarray: complex128 if ``a`` is complex, else float64."""
     return as_float64_or_complex128(a.toarray())
 
 
-def from_coo(data, row, col, shape):
+def from_coo(data: ArrayLike, row: ArrayLike, col: ArrayLike, shape: tuple[int, int]) -> SparseMatrix:
     """Build sparse matrix from COO inputs."""
     sp = _require_scipy()
     return sp.coo_matrix((data, (row, col)), shape=shape).tocsc()

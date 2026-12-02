@@ -5,6 +5,14 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- Type annotations, with a `py.typed` marker, so mypy, pyright and IDEs check calls to pEigen. Inputs are `ArrayLike`, and string options are `Literal`s, so a misspelled `method`, `mode`, `preconditioner` or `which` is a type error. A result whose dtype follows the input is `NDArray[np.float64 | np.complex128]`; results of fixed dtype have it (`eigh`'s eigenvalues and singular values `float64`, `eig` and `eigvals` `complex128`, `lu`'s `p` `int64`). Overloads give the right result for `eigh(..., eigenvectors=False)`, `lu(..., permute_l=True / p_indices=True)`, `schur(..., sort=...)`, `hessenberg(..., calc_q=True)`, `norm` and `sparse.eigsh(..., return_eigenvectors=False)`. `sparse.solve_stats` returns a `sparse.SolveStats` and `build_config` a `peigen.BuildConfig` (both `TypedDict`s, so still plain dicts). The compiled extension has stubs (`_core.pyi`). CI runs mypy (strict, except for `warn_return_any`) and pyright on the package and on a file of `assert_type` checks of the public API.
+
+### Changed
+
+- `decomp.LU.slogdet()` returns a `linalg.SlogdetResult` named tuple, as `linalg.slogdet` does, instead of a plain tuple. It still unpacks as `(sign, logabsdet)`.
+
 ## [2.4.0] - 2026-12-01
 
 Complex input for every dense and sparse routine, SciPy's dense matrix functions (`expm`, `sqrtm`,
