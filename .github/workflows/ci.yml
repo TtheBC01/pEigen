@@ -54,9 +54,9 @@ jobs:
         run: pytest --cov=peigen --cov-report=term-missing -m "not benchmark"
 
   windows:
-    # Windows is tested through the wheels themselves: the extension links scipy-openblas32's DLL,
-    # which only a repaired wheel carries (see scripts/repair_windows_wheel.py). The oldest and the
-    # newest stable Python here; the Release workflow builds every version.
+    # The release path: cibuildwheel builds the wheel, delvewheel vendors scipy-openblas32's DLL
+    # into it (scripts/repair_windows_wheel.py), and the tests run against the installed wheel. The
+    # oldest and the newest stable Python here; the Release workflow builds every version.
     name: Windows wheels (py${{ matrix.python }})
     runs-on: windows-latest
     strategy:
@@ -72,6 +72,32 @@ jobs:
       - uses: pypa/cibuildwheel@v4.3.5
         env:
           CIBW_BUILD: cp${{ matrix.python }}-win_amd64
+
+  windows-source:
+    # A build from source (as pip does from the sdist on a platform or Python without a wheel):
+    # the DLL is installed next to the extension instead of vendored by delvewheel.
+    name: Windows source install (py3.13)
+    runs-on: windows-latest
+    env:
+      PEIGEN_REQUIRE_LAPACK: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .[test]
+          python -c "import peigen; peigen.show_build_config()"
+
+      - name: Run tests
+        run: python -m pytest -q -m "not benchmark"
 
   sdist:
     name: Build and test sdist

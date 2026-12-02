@@ -14,6 +14,8 @@ else()
 endif()
 option(PEIGEN_USE_SCIPY_OPENBLAS "Link BLAS/LAPACK from the scipy-openblas32 Python package"
        ${PEIGEN_SCIPY_OPENBLAS_DEFAULT})
+option(PEIGEN_INSTALL_SCIPY_OPENBLAS_DLL
+       "Windows: install scipy-openblas32's DLL next to the extension (off for delvewheel-repaired wheels)" ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -123,9 +125,23 @@ if(PEIGEN_USE_BLAS OR PEIGEN_USE_LAPACK)
       OUTPUT_STRIP_TRAILING_WHITESPACE
       ERROR_QUIET)
     if(PEIGEN_SCIPY_OPENBLAS_RESULT EQUAL 0)
+      # Searched on every configure: with build isolation the package lives in a temporary
+      # environment, so a path cached by an earlier build may no longer exist.
+      unset(PEIGEN_SCIPY_OPENBLAS_LIBRARY CACHE)
       find_library(PEIGEN_SCIPY_OPENBLAS_LIBRARY NAMES scipy_openblas libscipy_openblas
                    PATHS "${PEIGEN_SCIPY_OPENBLAS_LIBDIR}" NO_DEFAULT_PATH REQUIRED)
       target_link_libraries(_core_module PRIVATE "${PEIGEN_SCIPY_OPENBLAS_LIBRARY}")
+      # A build from source (pip install from the sdist or a checkout) installs the DLL next to
+      # _core.pyd, where Windows finds it; the build environment holding the original is deleted
+      # afterwards. Release wheels turn this off and let delvewheel vendor it instead (see
+      # [tool.cibuildwheel.windows] in pyproject.toml).
+      if(WIN32 AND PEIGEN_INSTALL_SCIPY_OPENBLAS_DLL)
+        file(GLOB PEIGEN_SCIPY_OPENBLAS_DLLS "${PEIGEN_SCIPY_OPENBLAS_LIBDIR}/*.dll")
+        if(NOT PEIGEN_SCIPY_OPENBLAS_DLLS)
+          message(FATAL_ERROR "no DLL found in ${PEIGEN_SCIPY_OPENBLAS_LIBDIR}")
+        endif()
+        install(FILES ${PEIGEN_SCIPY_OPENBLAS_DLLS} DESTINATION peigen)
+      endif()
       peigen_use_blas_symbol_prefix(scipy_)
       if(PEIGEN_USE_BLAS)
         target_compile_definitions(_core_module PRIVATE EIGEN_USE_BLAS)

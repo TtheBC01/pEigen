@@ -110,7 +110,9 @@ environment = { CMAKE_ARGS = "-DBLA_VENDOR=OpenBLAS" }
 
 [tool.cibuildwheel.windows]
 archs = ["AMD64"]
-# BLAS/LAPACK come from scipy-openblas32 (a Windows build requirement); vendor its DLL.
+# BLAS/LAPACK come from scipy-openblas32 (a Windows build requirement). delvewheel vendors its DLL
+# under a mangled name, so the build does not install the plain copy a source build needs.
+environment = { CMAKE_ARGS = "-DPEIGEN_INSTALL_SCIPY_OPENBLAS_DLL=OFF" }
 repair-wheel-command = "python scripts/repair_windows_wheel.py {wheel} {dest_dir}"
 
 [tool.cibuildwheel.macos]
