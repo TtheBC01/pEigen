@@ -25,7 +25,7 @@ def test_package_is_marked_typed():
 
 def _stub_names() -> dict[str, set[str]]:
     """Top-level names of _core.pyi, each mapped to its members (empty for functions)."""
-    tree = ast.parse((PACKAGE / "_core.pyi").read_text())
+    tree = ast.parse((PACKAGE / "_core.pyi").read_text(encoding="utf-8"))
     names: dict[str, set[str]] = {}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
