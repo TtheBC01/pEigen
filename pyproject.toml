@@ -2,6 +2,9 @@
 requires = [
   "scikit-build-core>=0.11",
   "pybind11>=3.0.0",
+  # Windows has no system BLAS/LAPACK: link the OpenBLAS build NumPy and SciPy ship. Pinned so the
+  # DLL that scripts/repair_windows_wheel.py vendors is the one the extension was linked against.
+  "scipy-openblas32==0.3.34.481.6; sys_platform == 'win32'",
 ]
 build-backend = "scikit_build_core.build"
 
@@ -32,6 +35,7 @@ classifiers = [
   "Programming Language :: C++",
   "Operating System :: MacOS",
   "Operating System :: POSIX :: Linux",
+  "Operating System :: Microsoft :: Windows",
 ]
 
 [project.urls]
@@ -103,6 +107,11 @@ archs = ["native"]
 # devel package lives in PowerTools (AlmaLinux 8, manylinux_2_28) or CRB (AlmaLinux 9).
 before-all = "dnf install -y dnf-plugins-core && (dnf config-manager --set-enabled powertools || dnf config-manager --set-enabled crb) && dnf install -y openblas-devel"
 environment = { CMAKE_ARGS = "-DBLA_VENDOR=OpenBLAS" }
+
+[tool.cibuildwheel.windows]
+archs = ["AMD64"]
+# BLAS/LAPACK come from scipy-openblas32 (a Windows build requirement); vendor its DLL.
+repair-wheel-command = "python scripts/repair_windows_wheel.py {wheel} {dest_dir}"
 
 [tool.cibuildwheel.macos]
 # Accelerate provides BLAS/LAPACK. x86_64 is cross-compiled on the arm64 runner.

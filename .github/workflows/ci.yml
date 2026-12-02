@@ -53,6 +53,26 @@ jobs:
       - name: Run tests with coverage
         run: pytest --cov=peigen --cov-report=term-missing -m "not benchmark"
 
+  windows:
+    # Windows is tested through the wheels themselves: the extension links scipy-openblas32's DLL,
+    # which only a repaired wheel carries (see scripts/repair_windows_wheel.py). The oldest and the
+    # newest stable Python here; the Release workflow builds every version.
+    name: Windows wheels (py${{ matrix.python }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["310", "314"]
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: pypa/cibuildwheel@v4.3.5
+        env:
+          CIBW_BUILD: cp${{ matrix.python }}-win_amd64
+
   sdist:
     name: Build and test sdist
     runs-on: ubuntu-latest

@@ -46,9 +46,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # x86_64 + aarch64 Linux run natively; macOS builds arm64 and cross-compiles x86_64.
-        # Build/test settings live in [tool.cibuildwheel] in pyproject.toml.
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        # x86_64 + aarch64 Linux run natively; macOS builds arm64 and cross-compiles x86_64;
+        # Windows builds AMD64. Build/test settings live in [tool.cibuildwheel] in pyproject.toml.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
 
     steps:
       - uses: actions/checkout@v7

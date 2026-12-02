@@ -46,13 +46,13 @@ inline void validate_2d(const py::array &arr, const std::string &name) {
 }
 
 inline bool is_c_contiguous(const py::array &arr) {
-  return arr.strides(0) == static_cast<ssize_t>(arr.itemsize() * arr.shape(1)) &&
-         arr.strides(1) == static_cast<ssize_t>(arr.itemsize());
+  return arr.strides(0) == static_cast<py::ssize_t>(arr.itemsize() * arr.shape(1)) &&
+         arr.strides(1) == static_cast<py::ssize_t>(arr.itemsize());
 }
 
 inline bool is_f_contiguous(const py::array &arr) {
-  return arr.strides(0) == static_cast<ssize_t>(arr.itemsize()) &&
-         arr.strides(1) == static_cast<ssize_t>(arr.itemsize() * arr.shape(0));
+  return arr.strides(0) == static_cast<py::ssize_t>(arr.itemsize()) &&
+         arr.strides(1) == static_cast<py::ssize_t>(arr.itemsize() * arr.shape(0));
 }
 
 // Row-major view of a 2D array: zero-copy when C-contiguous, else a copy held in `storage`.
