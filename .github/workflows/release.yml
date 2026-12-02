@@ -12,6 +12,7 @@ on:
       - ".github/workflows/release.yml"
       - "pyproject.toml"
       - "CMakeLists.txt"
+      - "scripts/repair_windows_wheel.py"
 
 concurrency:
   group: release-${{ github.ref }}
