@@ -15,7 +15,7 @@ pEigen is a lightweight Python package that exposes Eigen-powered dense and spar
 - Dense `cholesky`, `lu`, `det`/`slogdet`, `inv`, `lstsq`, `pinv` and `eig` with NumPy/SciPy signatures
 - Dense matrix functions (`expm`, `sqrtm`, `logm`, `fractional_matrix_power`, `cosm`/`sinm`/`coshm`/`sinhm`), `schur` and `hessenberg`, and the generalized symmetric eigenproblem `eigh(a, b)`, as in `scipy.linalg`
 - Type annotations for mypy, pyright and IDEs (`py.typed`), with overloads where the result depends on a flag
-- Prebuilt wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS) and macOS (arm64, x86_64; Accelerate)
+- Prebuilt wheels for CPython 3.10–3.15 on Linux (x86_64, aarch64; OpenBLAS), macOS (arm64, x86_64; Accelerate) and Windows (x86_64; OpenBLAS)
 
 ## Installation
 

@@ -8,6 +8,12 @@
 - BLAS/LAPACK (optional but recommended): Accelerate is used automatically on macOS. On Linux,
   install OpenBLAS (e.g. `sudo apt-get install libopenblas-dev`) and build with
   `CMAKE_ARGS="-DBLA_VENDOR=OpenBLAS"`; without it the build falls back to Eigen-only kernels.
+  On Windows (MSVC), the build links the `scipy-openblas32` package, a
+  Windows-only build requirement that pip installs, and installs its DLL next to the extension.
+  Its symbols carry a `scipy_` prefix, so CMake generates a header that maps each BLAS/LAPACK
+  name to the prefixed one. To test that mapping on Linux or macOS, `pip install scipy-openblas32`
+  and build with `--no-build-isolation` and `-DPEIGEN_USE_SCIPY_OPENBLAS=ON`; to run that build,
+  set `LD_LIBRARY_PATH` (Linux) or `DYLD_LIBRARY_PATH` (macOS) to `scipy_openblas32.get_lib_dir()`.
   Set `PEIGEN_REQUIRE_LAPACK=1` when running tests to fail if LAPACK was not linked.
 - Git submodules initialized (Eigen headers)
 
@@ -92,7 +98,7 @@ python -m build
 
 - PR and `main` branch testing is in `.github/workflows/ci.yml`, with a type-check job (mypy, pyright).
 - Tagged releases (`v*`) trigger `.github/workflows/release.yml`:
-  - builds wheels (CPython 3.10-3.15; Linux x86_64/aarch64, macOS arm64/x86_64)
+  - builds wheels (CPython 3.10-3.15; Linux x86_64/aarch64, macOS arm64/x86_64, Windows x86_64)
   - builds sdist
   - publishes to PyPI as `peigentux` (Trusted Publishing; see `RELEASING.md`)
   - creates GitHub release
