@@ -579,7 +579,7 @@ Eigenvalues agree with SciPy's to 4e-13 or better. On the 3D mesh, ARPACK + CHOL
 
 ## Runtime build report
 
-The installed version is `peigen.__version__` (a PEP 440 string such as `"2.4.0"`, the same as `importlib.metadata.version("peigentux")`).
+The installed version is `peigen.__version__` (a PEP 440 string such as `"2.5.0"`, the same as `importlib.metadata.version("peigentux")`).
 
 Check which performance backends were compiled into your installed wheel/extension:
 
@@ -595,7 +595,7 @@ Example output:
 ```text
 pEigen build configuration
 --------------------------
-version:               2.4.0
+version:               2.5.0
 eigen_version:         5.0.1-dev+master
 build_type:            Release
 blas_enabled:          True

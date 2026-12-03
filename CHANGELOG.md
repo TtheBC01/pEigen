@@ -5,6 +5,12 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-03
+
+Windows wheels (x86_64, CPython 3.10–3.15, with OpenBLAS), and type annotations for mypy, pyright
+and IDEs. No breaking changes: `decomp.LU.slogdet()` now returns a named tuple, which still unpacks
+as `(sign, logabsdet)`.
+
 ### Added
 
 - Type annotations, with a `py.typed` marker, so mypy, pyright and IDEs check calls to pEigen. Inputs are `ArrayLike`, and string options are `Literal`s, so a misspelled `method`, `mode`, `preconditioner` or `which` is a type error. A result whose dtype follows the input is `NDArray[np.float64 | np.complex128]`; results of fixed dtype have it (`eigh`'s eigenvalues and singular values `float64`, `eig` and `eigvals` `complex128`, `lu`'s `p` `int64`). Overloads give the right result for `eigh(..., eigenvectors=False)`, `lu(..., permute_l=True / p_indices=True)`, `schur(..., sort=...)`, `hessenberg(..., calc_q=True)`, `norm` and `sparse.eigsh(..., return_eigenvectors=False)`. `sparse.solve_stats` returns a `sparse.SolveStats` and `build_config` a `peigen.BuildConfig` (both `TypedDict`s, so still plain dicts). The compiled extension has stubs (`_core.pyi`). CI runs mypy (strict, except for `warn_return_any`) and pyright on the package and on a file of `assert_type` checks of the public API.
@@ -243,7 +249,8 @@ the import name is still `peigen`. The unrelated `peigen` project on PyPI is not
 Boost.Python bindings exposing `dense_matrix` / `sparse_matrix` objects and decomposition methods
 (module `libpeigen`), built from source only and never published to PyPI. Not maintained.
 
-[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/TtheBC01/pEigen/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/TtheBC01/pEigen/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/TtheBC01/pEigen/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/TtheBC01/pEigen/compare/v2.1.0...v2.2.0
