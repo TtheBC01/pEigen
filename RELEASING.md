@@ -31,7 +31,10 @@ wheels.
 
 1. Make sure CI is green on `main`.
 2. Set the version in `pyproject.toml` and move the `Unreleased` heading in `CHANGELOG.md` to the
-   version and date.
+   version and date. Update the website for the release (`website/` deploys on every push to
+   `main`, so it describes the published version): the version and release banner, and anything
+   the release changes, such as the supported platforms in `install.html`, `index.html` and
+   `llms.txt`.
 3. **Dry run:** in GitHub, open Actions → Release → *Run workflow* on `main`. This builds and
    tests every wheel and the sdist but publishes nothing. Wheel tests run with
    `PEIGEN_REQUIRE_LAPACK=1`, so a wheel that silently lost BLAS/LAPACK fails here. Download the
@@ -45,8 +48,8 @@ wheels.
 
 5. The workflow then:
    - checks that the tag matches the `pyproject.toml` version (and stops if not)
-   - builds and tests wheels for CPython 3.10-3.15 on Linux x86_64/aarch64 and macOS
-     arm64/x86_64, and the sdist
+   - builds and tests wheels for CPython 3.10-3.15 on Linux x86_64/aarch64, macOS
+     arm64/x86_64 and Windows x86_64, and the sdist
    - publishes everything to PyPI (after approval, if the `pypi` environment requires it)
    - creates a GitHub Release with the artifacts and generated notes
 
@@ -63,5 +66,5 @@ python -m pip install "peigentux[sparse]"
 python -c "import peigen; peigen.show_build_config()"
 ```
 
-`lapack_enabled` should be `True`, with `accelerate` (macOS) or `system-lapack` (Linux) as the
-backend.
+`lapack_enabled` should be `True`, with `accelerate` (macOS), `system-lapack` (Linux) or
+`scipy-openblas` (Windows) as the backend.
