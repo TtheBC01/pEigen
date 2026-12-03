@@ -99,24 +99,6 @@ jobs:
       - name: Run tests
         run: python -m pytest -q -m "not benchmark"
 
-      # TEMPORARY: reproduce an intermittent access violation (0xC0000005) in a website example.
-      # 600 runs of the example on its own did not crash, so repeat the whole suite, which launches
-      # the examples from inside pytest as the failing run did.
-      - name: Repeat the test suite (diagnostic)
-        if: always()
-        shell: python
-        run: |
-          import subprocess, sys
-          failures = 0
-          for i in range(8):
-              r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-m", "not benchmark", "-p", "no:cacheprovider"], capture_output=True, text=True)
-              summary = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
-              print(f"run {i}: exit {r.returncode}: {summary}", flush=True)
-              if r.returncode != 0:
-                  failures += 1
-                  print(r.stdout[-6000:], r.stderr[-3000:], sep="\n", flush=True)
-          sys.exit(1 if failures else 0)
-
   sdist:
     name: Build and test sdist
     runs-on: ubuntu-latest
