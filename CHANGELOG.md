@@ -5,7 +5,7 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
-## [2.5.0] - 2026-12-03
+## [2.5.0] - 2026-12-04
 
 Windows wheels (x86_64, CPython 3.10–3.15, with OpenBLAS), and type annotations for mypy, pyright
 and IDEs. No breaking changes: `decomp.LU.slogdet()` now returns a named tuple, which still unpacks
