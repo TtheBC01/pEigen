@@ -114,6 +114,7 @@ eigen_mpl2_only:       True</pre></div>
         <li>BLAS/LAPACK development files: optional, but recommended. On Linux, install OpenBLAS (for example <code>sudo apt-get install libopenblas-dev</code>) and point CMake at it:</li>
       </ul>
       <div class="code-block"><span class="lang">bash</span><pre><code class="language-bash">CMAKE_ARGS="-DBLA_VENDOR=OpenBLAS" pip install --no-binary peigentux peigentux</code></pre></div>
+      <div class="callout warn"><p>On Arm, Ubuntu 24.04's OpenBLAS (0.3.26) computes complex dot products wrongly on CPUs it does not recognize, such as Neoverse V2 (AWS Graviton4, NVIDIA Grace, Google Axion), which makes complex Hermitian eigenvalues (and possibly other complex LAPACK results) wrong for every program that uses it. Set <code>OPENBLAS_CORETYPE=NEOVERSEN1</code> or use a newer OpenBLAS there. The prebuilt aarch64 wheels bundle their own OpenBLAS and are not affected.</p></div>
       <p>On Windows (x86_64), the build uses MSVC and links <code>scipy-openblas32</code>, which pip installs as a build requirement, so no BLAS setup is needed.</p>
       <p>To work on pEigen itself, clone the repository with its Eigen submodule and install in editable mode:</p>
       <div class="code-block"><span class="lang">bash</span><pre><code class="language-bash">git clone --recurse-submodules https://github.com/TtheBC01/pEigen.git

@@ -44,6 +44,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libopenblas-dev
 
+      - name: Avoid OpenBLAS's generic SVE kernels (Linux ARM)
+        # Ubuntu 24.04's OpenBLAS 0.3.26 falls back to its generic ARMV8SVE kernels on SVE CPUs it
+        # does not recognize (e.g. Neoverse V2), and their complex dot products (zdotc, zdotu) are
+        # wrong, which breaks complex Hermitian eigenvalues in LAPACK. Newer OpenBLAS and the one
+        # bundled in the aarch64 wheels are unaffected. Use the Neoverse N1 kernels on such runners.
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: |
+          lscpu | grep "Model name"
+          core=$(python -c "import ctypes; lib = ctypes.CDLL('libopenblas.so.0'); lib.openblas_get_corename.restype = ctypes.c_char_p; print(lib.openblas_get_corename().decode())")
+          echo "OpenBLAS core: $core"
+          if [ "$core" = armv8sve ]; then
+            echo "OPENBLAS_CORETYPE=NEOVERSEN1" >> "$GITHUB_ENV"
+            echo "::notice::OpenBLAS picked its ARMV8SVE kernels; using NEOVERSEN1 instead"
+          fi
+
       - name: Install package
         run: |
           python -m pip install --upgrade pip

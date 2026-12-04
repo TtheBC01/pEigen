@@ -8,6 +8,12 @@
 - BLAS/LAPACK (optional but recommended): Accelerate is used automatically on macOS. On Linux,
   install OpenBLAS (e.g. `sudo apt-get install libopenblas-dev`) and build with
   `CMAKE_ARGS="-DBLA_VENDOR=OpenBLAS"`; without it the build falls back to Eigen-only kernels.
+  On Arm, Ubuntu 24.04's OpenBLAS 0.3.26 uses its generic SVE kernels on CPUs it does not
+  recognize (Neoverse V2: AWS Graviton4, NVIDIA Grace, Google Axion), and their complex dot
+  products are wrong, which makes complex Hermitian eigenvalues (and possibly other complex LAPACK
+  results) wrong. Check with
+  `python -c "import ctypes; l = ctypes.CDLL('libopenblas.so.0'); l.openblas_get_corename.restype = ctypes.c_char_p; print(l.openblas_get_corename())"`;
+  if it prints `armv8sve`, set `OPENBLAS_CORETYPE=NEOVERSEN1` or use a newer OpenBLAS. CI does this.
   On Windows (MSVC), the build links the `scipy-openblas32` package, a
   Windows-only build requirement that pip installs, and installs its DLL next to the extension.
   Its symbols carry a `scipy_` prefix, so CMake generates a header that maps each BLAS/LAPACK
