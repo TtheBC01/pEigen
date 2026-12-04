@@ -1,5 +1,6 @@
 import numpy as np
 import numpy.testing as npt
+import pytest
 
 from peigen import linalg
 
@@ -9,6 +10,27 @@ def test_matmul_matches_numpy():
     a = rng.standard_normal((32, 16))
     b = rng.standard_normal((16, 8))
     npt.assert_allclose(linalg.matmul(a, b), a @ b, rtol=1e-11, atol=1e-12)
+
+
+@pytest.mark.parametrize("k", [341, 342, 360, 384, 512])
+def test_matmul_inner_dimensions_near_blas_block_size(k):
+    # OpenBLAS 0.3.33-0.3.34's AVX-512 DGEMM kernel in Clang-built Windows libraries overflowed a
+    # stack buffer for K-blocks of 342-384 (OpenMathLib/OpenBLAS#6232): wrong results on one
+    # thread, crashes on several. The reference is computed without BLAS.
+    rng = np.random.default_rng(k)
+    a = rng.standard_normal((200, k))
+    b = rng.standard_normal((k, 200))
+    expected = np.einsum("ik,kj->ij", a, b, optimize=False)
+    for _ in range(3):
+        npt.assert_allclose(linalg.matmul(a, b), expected, rtol=1e-11, atol=1e-11)
+
+
+def test_svd_of_a_large_matrix_reconstructs_it():
+    # dgesdd's back-transformation (dormbr -> dlarfb -> dgemm) is what crashed with the kernel above.
+    rng = np.random.default_rng(0)
+    a = rng.standard_normal((500, 500)) + 50 * np.eye(500)
+    u, s, vt = linalg.svd(a)
+    npt.assert_allclose(np.einsum("ik,k,kj->ij", u, s, vt, optimize=False), a, rtol=0, atol=1e-10)
 
 
 def test_solve_matches_numpy():

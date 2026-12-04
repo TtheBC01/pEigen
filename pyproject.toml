@@ -4,7 +4,10 @@ requires = [
   "pybind11>=3.0.0",
   # Windows has no system BLAS/LAPACK: link the OpenBLAS build NumPy and SciPy ship. Pinned so the
   # DLL that scripts/repair_windows_wheel.py vendors is the one the extension was linked against.
-  "scipy-openblas32==0.3.34.481.6; sys_platform == 'win32'",
+  # Not 0.3.33-0.3.34: their Clang-built Windows DLLs select an AVX-512 DGEMM kernel that overflows
+  # a stack buffer for K-blocks of 342-384 (wrong results, then crashes; OpenMathLib/OpenBLAS#6232,
+  # fixed after 0.3.34). tests/test_dense_correctness.py checks those sizes.
+  "scipy-openblas32==0.3.31.188.0; sys_platform == 'win32'",
 ]
 build-backend = "scikit_build_core.build"
 
