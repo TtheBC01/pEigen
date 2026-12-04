@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install pEigen</title>
-<meta name="description" content="Install pEigen with pip install peigentux. Wheels for CPython 3.10–3.15 on Linux, macOS and Windows, with OpenBLAS or Accelerate.">
+<meta name="description" content="Install pEigen with pip install peigentux. Wheels for CPython 3.10–3.15 on Linux and macOS, with OpenBLAS or Accelerate.">
 <link rel="canonical" href="https://peigentux.com/install.html">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0e1726">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="pEigen">
 <meta property="og:title" content="Install pEigen">
-<meta property="og:description" content="Install pEigen with pip install peigentux. Wheels for CPython 3.10–3.15 on Linux, macOS and Windows, with OpenBLAS or Accelerate.">
+<meta property="og:description" content="Install pEigen with pip install peigentux. Wheels for CPython 3.10–3.15 on Linux and macOS, with OpenBLAS or Accelerate.">
 <meta property="og:url" content="https://peigentux.com/install.html">
 <meta name="twitter:card" content="summary">
 <link rel="alternate" type="text/plain" title="llms.txt" href="llms.txt">
@@ -62,7 +62,7 @@
       <p>The sparse routines (<code>peigen.sparse</code>: sparse Cholesky, least squares, eigenvalues, iterative solvers) also need SciPy. The <code>sparse</code> extra installs it:</p>
       <div class="code-block"><span class="lang">bash</span><pre><code class="language-bash">pip install "peigentux[sparse]"</code></pre></div>
       <p>pandas needs no extra: every function accepts a <code>DataFrame</code> or <code>Series</code> wherever it takes an array, and returns NumPy arrays (see the <a href="examples.html#pandas">pandas examples</a>).</p>
-      <p>To pin it in a project, add <code>peigentux&gt;=2.5</code> to your requirements or to <code>dependencies</code> in <code>pyproject.toml</code>. With uv: <code>uv add "peigentux[sparse]"</code>.</p>
+      <p>To pin it in a project, add <code>peigentux&gt;=2.4</code> to your requirements or to <code>dependencies</code> in <code>pyproject.toml</code>. With uv: <code>uv add "peigentux[sparse]"</code>.</p>
     </section>
 
     <section id="platforms">
@@ -74,13 +74,12 @@
           <tbody>
             <tr><td>Linux (glibc 2.28+, manylinux_2_28)</td><td>x86_64, aarch64</td><td>OpenBLAS, bundled in the wheel</td><td>CPython 3.10–3.15</td></tr>
             <tr><td>macOS</td><td>arm64 (Apple silicon), x86_64 (Intel)</td><td>Apple Accelerate</td><td>CPython 3.10–3.15</td></tr>
-            <tr><td>Windows</td><td>x86_64</td><td>OpenBLAS (the build NumPy and SciPy ship), bundled in the wheel</td><td>CPython 3.10–3.15</td></tr>
           </tbody>
         </table>
       </div>
       <p>Not yet available as wheels:</p>
       <ul>
-        <li><strong>Windows on Arm and 32-bit Windows.</strong> Not built or tested.</li>
+        <li><strong>Windows.</strong> Not built or tested yet.</li>
         <li><strong>Alpine and other musl-based Linux.</strong> pip falls back to the source distribution (see below).</li>
         <li><strong>Free-threaded Python</strong> (<code>python3.14t</code>, <code>python3.15t</code>). The extension doesn't declare support for running without the GIL yet.</li>
       </ul>
@@ -93,7 +92,7 @@
       <div class="output">Example output on macOS (Apple silicon):
 <pre>pEigen build configuration
 --------------------------
-version:               2.5.0
+version:               2.4.0
 eigen_version:         5.0.1-dev+master
 build_type:            Release
 blas_enabled:          True
@@ -114,7 +113,6 @@ eigen_mpl2_only:       True</pre></div>
         <li>BLAS/LAPACK development files: optional, but recommended. On Linux, install OpenBLAS (for example <code>sudo apt-get install libopenblas-dev</code>) and point CMake at it:</li>
       </ul>
       <div class="code-block"><span class="lang">bash</span><pre><code class="language-bash">CMAKE_ARGS="-DBLA_VENDOR=OpenBLAS" pip install --no-binary peigentux peigentux</code></pre></div>
-      <p>On Windows (x86_64), the build uses MSVC and links <code>scipy-openblas32</code>, which pip installs as a build requirement, so no BLAS setup is needed.</p>
       <p>To work on pEigen itself, clone the repository with its Eigen submodule and install in editable mode:</p>
       <div class="code-block"><span class="lang">bash</span><pre><code class="language-bash">git clone --recurse-submodules https://github.com/TtheBC01/pEigen.git
 cd pEigen
