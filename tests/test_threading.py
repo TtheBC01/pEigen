@@ -102,14 +102,12 @@ def test_eig_eigenvectors_from_many_threads(method, dtype):
     if dtype == np.complex128:
         a += 1j * rng.standard_normal((n, n))
 
-    def residuals(i):
-        out = []
-        for _ in range(6):
-            w, v = linalg.eig(a, method=method)
-            out.append(np.abs(a @ v - v * w).max())
-        return out
+    def residual():
+        w, v = linalg.eig(a, method=method)
+        return np.abs(a @ v - v * w).max()
 
-    worst = max(max(r) for r in run_in_threads(residuals))
+    assert residual() < 1e-10  # on one thread first, so that a failure below is the threads' doing
+    worst = max(max(r) for r in run_in_threads(lambda i: [residual() for _ in range(6)]))
     assert worst < 1e-10
 
 

@@ -45,6 +45,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libopenblas-dev
 
+      - name: Show the CPU and OpenBLAS (Linux)
+        # OpenBLAS picks its kernels from the CPU, which varies between runners of one label.
+        if: runner.os == 'Linux'
+        run: |
+          lscpu | grep "Model name"
+          dpkg-query -W libopenblas0-pthread
+          python -c "import ctypes; lib = ctypes.CDLL('libopenblas.so.0'); lib.openblas_get_config.restype = ctypes.c_char_p; print(lib.openblas_get_config().decode())"
+
       - name: Avoid OpenBLAS's generic SVE kernels (Linux ARM)
         # Ubuntu 24.04's OpenBLAS 0.3.26 falls back to its generic ARMV8SVE kernels on SVE CPUs it
         # does not recognize (e.g. Neoverse V2), and their complex dot products (zdotc, zdotu) are
