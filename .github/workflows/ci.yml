@@ -53,6 +53,14 @@ jobs:
           dpkg-query -W libopenblas0-pthread
           python -c "import ctypes; lib = ctypes.CDLL('libopenblas.so.0'); lib.openblas_get_config.restype = ctypes.c_char_p; print(lib.openblas_get_config().decode())"
 
+      - name: Use OpenBLAS's AVX2 kernels (Linux x86_64)
+        # With its AVX-512 kernels (SkylakeX, picked on the Intel Xeon runners, and Cooperlake, on
+        # the AMD EPYC ones), Ubuntu 26.04's OpenBLAS 0.3.32 returns a wrong eigenvector from zgeev
+        # for an 80x80 complex matrix (70x70 and 150x150 are right). The OpenBLAS bundled in the
+        # x86_64 wheels is unaffected.
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: echo "OPENBLAS_CORETYPE=Haswell" >> "$GITHUB_ENV"
+
       - name: Avoid OpenBLAS's generic SVE kernels (Linux ARM)
         # Ubuntu 24.04's OpenBLAS 0.3.26 falls back to its generic ARMV8SVE kernels on SVE CPUs it
         # does not recognize (e.g. Neoverse V2), and their complex dot products (zdotc, zdotu) are
@@ -158,6 +166,8 @@ jobs:
     env:
       PEIGEN_REQUIRE_LAPACK: "1"
       CMAKE_ARGS: -DBLA_VENDOR=OpenBLAS
+      # OpenBLAS 0.3.32's AVX-512 kernels give a wrong zgeev eigenvector; see the test job.
+      OPENBLAS_CORETYPE: Haswell
 
     steps:
       - uses: actions/checkout@v7
