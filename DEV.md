@@ -14,6 +14,11 @@
   results) wrong. Check with
   `python -c "import ctypes; l = ctypes.CDLL('libopenblas.so.0'); l.openblas_get_corename.restype = ctypes.c_char_p; print(l.openblas_get_corename())"`;
   if it prints `armv8sve`, set `OPENBLAS_CORETYPE=NEOVERSEN1` or use a newer OpenBLAS. CI does this.
+  Ubuntu 26.04's OpenBLAS 0.3.32 returns a wrong eigenvector (the last one) from complex `eig`
+  (`zgeev`) for matrices of size 76 to at least 100, whichever kernels it uses; 70 and 150 are
+  right. The fault is in its LAPACK: reference LAPACK 3.12.1 on the same OpenBLAS BLAS is right,
+  as are OpenBLAS 0.3.15 (bundled in the Linux wheels), 0.3.26 (Ubuntu 24.04) and 0.3.31
+  (`scipy-openblas32` on Windows). CI's Ubuntu jobs run on 24.04 for this reason.
   On Windows (MSVC), the build links the `scipy-openblas32` package, a
   Windows-only build requirement that pip installs, and installs its DLL next to the extension.
   Its symbols carry a `scipy_` prefix, so CMake generates a header that maps each BLAS/LAPACK

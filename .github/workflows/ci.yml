@@ -20,7 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        # Ubuntu pinned to 24.04: 26.04's OpenBLAS 0.3.32 computes complex eig wrongly (see DEV.md).
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
         # 3.14t, 3.15t: free-threaded (no GIL).
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
 
@@ -53,14 +54,6 @@ jobs:
           dpkg-query -W libopenblas0-pthread
           python -c "import ctypes; lib = ctypes.CDLL('libopenblas.so.0'); lib.openblas_get_config.restype = ctypes.c_char_p; print(lib.openblas_get_config().decode())"
 
-      - name: Use OpenBLAS's AVX2 kernels (Linux x86_64)
-        # With its AVX-512 kernels (SkylakeX, picked on the Intel Xeon runners, and Cooperlake, on
-        # the AMD EPYC ones), Ubuntu 26.04's OpenBLAS 0.3.32 returns a wrong eigenvector from zgeev
-        # for an 80x80 complex matrix (70x70 and 150x150 are right). The OpenBLAS bundled in the
-        # x86_64 wheels is unaffected.
-        if: runner.os == 'Linux' && runner.arch == 'X64'
-        run: echo "OPENBLAS_CORETYPE=Haswell" >> "$GITHUB_ENV"
-
       - name: Avoid OpenBLAS's generic SVE kernels (Linux ARM)
         # Ubuntu 24.04's OpenBLAS 0.3.26 falls back to its generic ARMV8SVE kernels on SVE CPUs it
         # does not recognize (e.g. Neoverse V2), and their complex dot products (zdotc, zdotu) are
@@ -81,25 +74,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e .[test]
           python -c "import peigen; peigen.show_build_config()"
-
-      - name: Diagnose zgeev (temporary)
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
-        continue-on-error: true
-        run: |
-          sudo apt-get install -y --no-install-recommends liblapack3 libblas3
-          ls /usr/lib/x86_64-linux-gnu/lapack /usr/lib/x86_64-linux-gnu/blas
-          dpkg-query -W liblapack3 libblas3
-          lscpu | grep "Model name"
-          D=/usr/lib/x86_64-linux-gnu
-          for core in "" SkylakeX Haswell Sandybridge Nehalem Prescott; do
-            echo "== OpenBLAS, OPENBLAS_CORETYPE=$core"
-            OPENBLAS_CORETYPE=$core python scripts/diag_zgeev.py libopenblas.so.0
-          done
-          echo "== reference LAPACK on OpenBLAS's BLAS (libblas.so.3 alternative)"
-          ls -l $D/libblas.so.3 $(readlink -f $D/libblas.so.3)
-          python scripts/diag_zgeev.py $D/lapack/liblapack.so.3
-          echo "== reference LAPACK on reference BLAS"
-          python scripts/diag_zgeev.py $D/lapack/liblapack.so.3 $D/blas/libblas.so.3
 
       - name: Run tests with coverage
         run: pytest --cov=peigen --cov-report=term-missing -m "not benchmark"
@@ -181,12 +155,10 @@ jobs:
 
   sdist:
     name: Build and test sdist
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # as the test job
     env:
       PEIGEN_REQUIRE_LAPACK: "1"
       CMAKE_ARGS: -DBLA_VENDOR=OpenBLAS
-      # OpenBLAS 0.3.32's AVX-512 kernels give a wrong zgeev eigenvector; see the test job.
-      OPENBLAS_CORETYPE: Haswell
 
     steps:
       - uses: actions/checkout@v7
