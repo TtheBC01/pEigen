@@ -1547,6 +1547,13 @@ py::object core_eig_complex(const ArrayIn<cdouble> &a, bool eigenvectors, const 
       // at n = 500) and, unlike the classic dgeev_, safe to call from several threads at once.
       {
         py::gil_scoped_release release;
+#if !(defined(__APPLE__) && defined(PEIGEN_ACCELERATE_LAPACK))
+        // OpenBLAS 0.3.32 (Ubuntu 26.04, x86_64) returns wrong eigenvectors from zgeev, with no
+        // error, when several threads call it at once, although each call has its own buffers. Run
+        // it on one thread at a time with any LAPACK but Accelerate.
+        static std::mutex zgeev_mutex;
+        std::lock_guard<std::mutex> zgeev_lock(zgeev_mutex);
+#endif
         lapack_int lwork = -1;
         cdouble query = 0.0;
         zgeev_(&jobvl, &jobvr, &ln, m.data(), &lda, w.data(), &vl_dummy, &ldvl, v.data(), &ldvr, &query, &lwork,

@@ -12,6 +12,7 @@ All notable changes to pEigen are documented here. The project follows
 ### Fixed
 
 - `linalg.eig` on macOS returned wrong eigenvectors, without an error, when called from several threads at once on a real matrix with complex eigenvalues (with the default `method="auto"`, or `"lapack"`). Accelerate's classic `dgeev` is not thread safe; pEigen now uses its newer one (macOS 13.3 and later), and on older macOS runs the classic one on one thread at a time.
+- `linalg.eig` of a complex matrix with LAPACK returned wrong eigenvectors, without an error, when called from several threads at once with OpenBLAS 0.3.32 (Ubuntu 26.04, x86_64). Except with Accelerate, pEigen now runs `zgeev` on one thread at a time.
 - `SparseCholesky.refactorize` could run while another thread was solving with, or reading, the same factorization, which could crash or return a mix of the two factorizations. Calls on one `SparseCholesky` that read the factor now wait for a `refactorize` in progress, and `refactorize` waits for them.
 
 ## [2.5.0] - 2026-12-04
