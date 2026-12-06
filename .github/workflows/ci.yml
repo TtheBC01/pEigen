@@ -82,6 +82,25 @@ jobs:
           python -m pip install -e .[test]
           python -c "import peigen; peigen.show_build_config()"
 
+      - name: Diagnose zgeev (temporary)
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends liblapack3 libblas3
+          ls /usr/lib/x86_64-linux-gnu/lapack /usr/lib/x86_64-linux-gnu/blas
+          dpkg-query -W liblapack3 libblas3
+          lscpu | grep "Model name"
+          D=/usr/lib/x86_64-linux-gnu
+          for core in "" SkylakeX Haswell Sandybridge Nehalem Prescott; do
+            echo "== OpenBLAS, OPENBLAS_CORETYPE=$core"
+            OPENBLAS_CORETYPE=$core python scripts/diag_zgeev.py libopenblas.so.0
+          done
+          echo "== reference LAPACK on OpenBLAS's BLAS (libblas.so.3 alternative)"
+          ls -l $D/libblas.so.3 $(readlink -f $D/libblas.so.3)
+          python scripts/diag_zgeev.py $D/lapack/liblapack.so.3
+          echo "== reference LAPACK on reference BLAS"
+          python scripts/diag_zgeev.py $D/lapack/liblapack.so.3 $D/blas/libblas.so.3
+
       - name: Run tests with coverage
         run: pytest --cov=peigen --cov-report=term-missing -m "not benchmark"
 
