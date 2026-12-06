@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -828,6 +829,11 @@ static std::unique_ptr<CholeskyBackend<T>> make_cholesky_backend(const std::stri
 // the numeric phase for a matrix with an identical sparsity pattern. Eigen does not verify the
 // pattern itself and a mismatch would write past the analyzed storage, so the pattern is stored
 // and checked here.
+//
+// refactorize() overwrites the factor in place while other threads may be solving with it (the
+// GIL is released for both, and free-threaded Python has none), so it holds mutex_ exclusively
+// and everything that reads the factor holds it shared. The lock is only taken with the GIL
+// released, so a thread waiting for it never blocks threads waiting for the GIL.
 template <typename T>
 class SparseCholesky {
  public:
@@ -859,7 +865,7 @@ class SparseCholesky {
           "create a new factorization with cholesky() instead");
     }
     const SpMat<T> mat = m;
-    factorize_checked(mat, shift.value_or(shift_));
+    factorize_checked(mat, shift);  // no shift: keep the current one
   }
 
   py::array_t<T> solve(const py::array &b_in) const {
@@ -871,37 +877,46 @@ class SparseCholesky {
     }
     py::array_t<T> out = make_output_array<T>(rhs.rows(), rhs.cols());
     T *out_ptr = out.mutable_data();
-    {
-      py::gil_scoped_release release;
-      backend_->solve_into(rhs, out_ptr);
-    }
+    reading([&] { backend_->solve_into(rhs, out_ptr); });
     return out;
   }
 
   py::tuple slogdet() const {
-    const auto res = backend_->slogdet();
+    const auto res = reading([&] { return backend_->slogdet(); });
     return py::make_tuple(res.first, res.second);
   }
 
   Eigen::Index n() const { return n_; }
-  Eigen::Index factor_nnz() const { return backend_->factor_nnz(); }
+  Eigen::Index factor_nnz() const {
+    return reading([&] { return backend_->factor_nnz(); });
+  }
   py::tuple inertia() const {
-    const auto in = backend_->inertia();
+    const auto in = reading([&] { return backend_->inertia(); });
     return py::make_tuple(in[0], in[1], in[2]);
   }
-  py::object factor_L() const { return to_scipy_csc(backend_->factor_L()); }
-  py::object factor_D() const { return to_scipy_csc(backend_->factor_D()); }
+  py::object factor_L() const { return to_scipy_csc(reading([&] { return backend_->factor_L(); })); }
+  py::object factor_D() const { return to_scipy_csc(reading([&] { return backend_->factor_D(); })); }
   py::array_t<std::int64_t> pivot_order() const {
-    const Eigen::VectorXi p = backend_->pivot_order();
+    const Eigen::VectorXi p = reading([&] { return backend_->pivot_order(); });
     py::array_t<std::int64_t> out(p.size());
     std::copy(p.data(), p.data() + p.size(), out.mutable_data());
     return out;
   }
   const std::string &mode() const { return mode_; }
   const std::string &ordering() const { return ordering_; }
-  double shift() const { return shift_; }
+  double shift() const {
+    return reading([&] { return shift_; });
+  }
 
  private:
+  // Runs f, which must not touch Python objects, with the GIL released and mutex_ held shared.
+  template <typename F>
+  auto reading(F &&f) const {
+    py::gil_scoped_release release;
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return f();
+  }
+
   // Only one triangle is read, so a complex matrix that is symmetric rather than Hermitian (common
   // in wave problems with absorbing boundaries) would be factored as some other matrix. Its
   // diagonal gives it away: a Hermitian diagonal is real.
@@ -923,14 +938,17 @@ class SparseCholesky {
     }
   }
 
-  void factorize_checked(const SpMat<T> &mat, double shift) {
+  void factorize_checked(const SpMat<T> &mat, std::optional<double> shift) {
     check_hermitian_diagonal(mat);
+    Eigen::ComputationInfo info;
     {
       py::gil_scoped_release release;
-      backend_->factorize(mat, shift);
+      std::unique_lock<std::shared_mutex> lock(mutex_);
+      shift_ = shift.value_or(shift_);
+      backend_->factorize(mat, shift_);
+      info = backend_->info();
     }
-    shift_ = shift;
-    if (backend_->info() != Eigen::Success) {
+    if (info != Eigen::Success) {
       raise_linalg_error(mode_ == "llt"            ? "matrix is not positive definite (Cholesky LLT failed)"
                          : mode_ == "multifrontal" ? "matrix is singular or not finite (multifrontal LDLT failed)"
                                                    : "matrix is singular (Cholesky LDLT hit a zero pivot)");
@@ -944,6 +962,7 @@ class SparseCholesky {
   std::string mode_;
   std::string ordering_;
   double shift_ = 0.0;
+  mutable std::shared_mutex mutex_;  // guards the factor in backend_, and shift_
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1087,10 +1106,18 @@ class LeastSquaresQR {
   Eigen::Index factor_nnz() const { return qr_.matrixR().nonZeros(); }
 
   // b has rows_ rows (row-major); writes the cols_ x k solution, row-major, into out.
+  //
+  // This is SparseQR::solve() spelled out: that also stores its status in a member, so two
+  // threads solving with one factorization would race on it.
   void solve_into(const Eigen::Ref<const RowMat<T>> &b, T *out) const {
     ColMat<T> permuted(rows_, b.cols());
     for (int i = 0; i < rows_; ++i) permuted.row(i) = b.row(row_order_[i]);
-    const ColMat<T> y = qr_.solve(permuted);
+    const ColMat<T> qtb = qr_.matrixQ().adjoint() * permuted;
+    const Eigen::Index rank = qr_.rank();
+    ColMat<T> r_solved = ColMat<T>::Zero(cols_, b.cols());
+    r_solved.topRows(rank) =
+        qr_.matrixR().topLeftCorner(rank, rank).template triangularView<Eigen::Upper>().solve(qtb.topRows(rank));
+    const ColMat<T> y = qr_.colsPermutation() * r_solved;
     Eigen::Map<RowMat<T>> x(out, cols_, b.cols());
     for (int k = 0; k < cols_; ++k) x.row(col_order_[k]) = y.row(k);
   }
@@ -2602,7 +2629,9 @@ static void register_sparse_classes(py::module_ &m, const std::string &suffix) {
       .def_property_readonly("rank", &SparseLeastSquares<T>::rank);
 }
 
-PYBIND11_MODULE(_core, m) {
+// The module declares that it runs without the GIL on free-threaded Python (3.14t and later):
+// everything it shares between calls is immutable after construction or behind a lock.
+PYBIND11_MODULE(_core, m, py::mod_gil_not_used()) {
   m.doc() = "pEigen core extension";
 
   // SparseCholesky and SparseLeastSquares take the matrix as is: the Python layer picks the class

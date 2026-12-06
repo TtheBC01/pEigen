@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -1457,15 +1458,27 @@ py::object core_eig_real(const ArrayIn<double> &a, bool eigenvectors, const std:
       lapack_int info = 0;
       {
         py::gil_scoped_release release;
+        auto *geev = &dgeev_;
+        std::unique_lock<std::mutex> classic_lock;
+#if defined(__APPLE__) && defined(PEIGEN_ACCELERATE_LAPACK)
+        // Accelerate's classic dgeev_ is not thread safe (see lapack_decls.h). Before macOS 13.3,
+        // which has only that one, run it on one thread at a time.
+        if (&dgeev_newlapack != nullptr) {
+          geev = &dgeev_newlapack;
+        } else {
+          static std::mutex classic_dgeev_mutex;
+          classic_lock = std::unique_lock<std::mutex>(classic_dgeev_mutex);
+        }
+#endif
         lapack_int lwork = -1;
         double query = 0.0;
-        dgeev_(&jobvl, &jobvr, &ln, m.data(), &lda, wr.data(), wi.data(), &vl_dummy, &ldvl, vr.data(), &ldvr,
-               &query, &lwork, &info, 1, 1);
+        geev(&jobvl, &jobvr, &ln, m.data(), &lda, wr.data(), wi.data(), &vl_dummy, &ldvl, vr.data(), &ldvr, &query,
+             &lwork, &info, 1, 1);
         if (info == 0) {
           lwork = lwork_from(query);
           std::vector<double> work(static_cast<std::size_t>(lwork));
-          dgeev_(&jobvl, &jobvr, &ln, m.data(), &lda, wr.data(), wi.data(), &vl_dummy, &ldvl, vr.data(), &ldvr,
-                 work.data(), &lwork, &info, 1, 1);
+          geev(&jobvl, &jobvr, &ln, m.data(), &lda, wr.data(), wi.data(), &vl_dummy, &ldvl, vr.data(), &ldvr,
+               work.data(), &lwork, &info, 1, 1);
         }
       }
       if (info > 0) raise_linalg_error("eigenvalues did not converge");
@@ -1530,8 +1543,8 @@ py::object core_eig_complex(const ArrayIn<cdouble> &a, bool eigenvectors, const 
       cdouble vl_dummy = 0.0;
       std::vector<double> rwork(static_cast<std::size_t>(2 * n));
       lapack_int info = 0;
-      // Accelerate's classic zgeev_, not PEIGEN_ZLAPACK: like dgeev, it is faster than the newer one
-      // (about 20% at n = 500).
+      // Accelerate's classic zgeev_, not PEIGEN_ZLAPACK: it is faster than the newer one (about 20%
+      // at n = 500) and, unlike the classic dgeev_, safe to call from several threads at once.
       {
         py::gil_scoped_release release;
         lapack_int lwork = -1;

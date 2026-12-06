@@ -45,6 +45,18 @@ Run full suite including slow tests:
 pytest
 ```
 
+Run every test on several threads at once, as CI does on free-threaded Python (3.14t, 3.15t). It
+also works on a regular build, since the extension releases the GIL while it computes:
+
+```bash
+python -m pip install pytest-run-parallel
+pytest -m "not benchmark" --parallel-threads=4
+```
+
+`tests/test_threading.py` covers the routines and the shared factorization objects (one
+`SparseCholesky` solved from several threads while another refactorizes it, for example).
+Anything a call keeps between calls must be immutable after construction or behind a lock.
+
 ## Type checking
 
 The package ships type annotations (`py.typed`); `python/peigen/_core.pyi` describes the compiled
@@ -104,7 +116,7 @@ python -m build
 
 - PR and `main` branch testing is in `.github/workflows/ci.yml`, with a type-check job (mypy, pyright).
 - Tagged releases (`v*`) trigger `.github/workflows/release.yml`:
-  - builds wheels (CPython 3.10-3.15; Linux x86_64/aarch64, macOS arm64/x86_64, Windows x86_64)
+  - builds wheels (CPython 3.10-3.15 and free-threaded 3.14t, 3.15t; Linux x86_64/aarch64, macOS arm64/x86_64, Windows x86_64)
   - builds sdist
   - publishes to PyPI as `peigentux` (Trusted Publishing; see `RELEASING.md`)
   - creates GitHub release

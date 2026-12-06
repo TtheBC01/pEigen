@@ -5,6 +5,15 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- Wheels for free-threaded Python (3.14t and 3.15t) on every platform. The extension declares that it runs without the GIL, so importing it no longer turns the GIL back on, and calls from different threads run in parallel. CI runs the whole test suite on these builds with every test on several threads at once (pytest-run-parallel).
+
+### Fixed
+
+- `linalg.eig` on macOS returned wrong eigenvectors, without an error, when called from several threads at once on a real matrix with complex eigenvalues (with the default `method="auto"`, or `"lapack"`). Accelerate's classic `dgeev` is not thread safe; pEigen now uses its newer one (macOS 13.3 and later), and on older macOS runs the classic one on one thread at a time.
+- `SparseCholesky.refactorize` could run while another thread was solving with, or reading, the same factorization, which could crash or return a mix of the two factorizations. Calls on one `SparseCholesky` that read the factor now wait for a `refactorize` in progress, and `refactorize` waits for them.
+
 ## [2.5.0] - 2026-12-04
 
 Windows wheels (x86_64, CPython 3.10–3.15, with OpenBLAS), and type annotations for mypy, pyright
