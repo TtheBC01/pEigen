@@ -95,8 +95,7 @@ def test_dense_routines_from_many_threads():
 @pytest.mark.parametrize("dtype", [np.float64, np.complex128])
 def test_eig_eigenvectors_from_many_threads(method, dtype):
     # Accelerate's classic dgeev_ returns wrong eigenvectors for complex conjugate pairs when
-    # several threads call it at once, so pEigen uses its newer one. OpenBLAS 0.3.32's zgeev does
-    # the same on x86_64, so pEigen runs it on one thread at a time.
+    # several threads call it at once, so pEigen uses its newer one.
     rng = np.random.default_rng(12)
     n = 80
     a = rng.standard_normal((n, n)).astype(dtype)
