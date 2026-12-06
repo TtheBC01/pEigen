@@ -82,6 +82,11 @@ jobs:
       # at once as well.
       - name: Run tests on several threads at once (free-threaded)
         if: endsWith(matrix.python-version, 't')
+        env:
+          # The tests supply the threads. With Ubuntu's multithreaded OpenBLAS starting its own in
+          # every call as well, the ARM runners spend about an hour in tests/test_threading.py
+          # instead of seconds. The wheels bundle a single-threaded OpenBLAS.
+          OPENBLAS_NUM_THREADS: "1"
         run: |
           python -m pip install pytest-run-parallel
           pytest -q -m "not benchmark" --parallel-threads=4
