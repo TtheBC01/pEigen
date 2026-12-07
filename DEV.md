@@ -14,6 +14,11 @@
   results) wrong. Check with
   `python -c "import ctypes; l = ctypes.CDLL('libopenblas.so.0'); l.openblas_get_corename.restype = ctypes.c_char_p; print(l.openblas_get_corename())"`;
   if it prints `armv8sve`, set `OPENBLAS_CORETYPE=NEOVERSEN1` or use a newer OpenBLAS. CI does this.
+  Ubuntu 26.04's OpenBLAS 0.3.32 returns a wrong eigenvector (the last one) from complex `eig`
+  (`zgeev`) for matrices of size 76 to at least 100, whichever kernels it uses; 70 and 150 are
+  right. The fault is in its LAPACK: reference LAPACK 3.12.1 on the same OpenBLAS BLAS is right,
+  as are OpenBLAS 0.3.15 (bundled in the Linux wheels), 0.3.26 (Ubuntu 24.04) and 0.3.31
+  (`scipy-openblas32` on Windows). CI's Ubuntu jobs run on 24.04 for this reason.
   On Windows (MSVC), the build links the `scipy-openblas32` package, a
   Windows-only build requirement that pip installs, and installs its DLL next to the extension.
   Its symbols carry a `scipy_` prefix, so CMake generates a header that maps each BLAS/LAPACK
@@ -44,6 +49,18 @@ Run full suite including slow tests:
 ```bash
 pytest
 ```
+
+Run every test on several threads at once, as CI does on free-threaded Python (3.14t, 3.15t). It
+also works on a regular build, since the extension releases the GIL while it computes:
+
+```bash
+python -m pip install pytest-run-parallel
+pytest -m "not benchmark" --parallel-threads=4
+```
+
+`tests/test_threading.py` covers the routines and the shared factorization objects (one
+`SparseCholesky` solved from several threads while another refactorizes it, for example).
+Anything a call keeps between calls must be immutable after construction or behind a lock.
 
 ## Type checking
 
@@ -104,7 +121,7 @@ python -m build
 
 - PR and `main` branch testing is in `.github/workflows/ci.yml`, with a type-check job (mypy, pyright).
 - Tagged releases (`v*`) trigger `.github/workflows/release.yml`:
-  - builds wheels (CPython 3.10-3.15; Linux x86_64/aarch64, macOS arm64/x86_64, Windows x86_64)
+  - builds wheels (CPython 3.10-3.15 and free-threaded 3.14t, 3.15t; Linux x86_64/aarch64, macOS arm64/x86_64, Windows x86_64)
   - builds sdist
   - publishes to PyPI as `peigentux` (Trusted Publishing; see `RELEASING.md`)
   - creates GitHub release

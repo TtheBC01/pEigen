@@ -314,6 +314,17 @@ def test_eig(method):
 
 
 @pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("n", [70, 80, 150])
+def test_eig_larger(method, n):
+    # Above n = 75 LAPACK's Hessenberg QR switches from zlahqr to the blocked, multishift zlaqr0,
+    # which relies on level-3 BLAS.
+    a = crand((n, n), n)
+    w, v = linalg.eig(a, method=method)
+    npt.assert_allclose(a @ v, v * w, atol=1e-10 * n)
+    npt.assert_allclose(np.sort_complex(w), np.sort_complex(np.linalg.eigvals(a)), rtol=1e-9, atol=1e-10)
+
+
+@pytest.mark.parametrize("method", METHODS)
 def test_eig_nonfinite_and_empty(method):
     with pytest.raises(np.linalg.LinAlgError, match="infs or NaNs"):
         linalg.eig(np.array([[np.inf, 1j], [0, 1]]), method=method)

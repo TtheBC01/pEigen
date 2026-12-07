@@ -195,9 +195,9 @@ void zgemm_newlapack(const char *transa, const char *transb, const lapack_int *m
 
 #if defined(__APPLE__) && defined(PEIGEN_ACCELERATE_LAPACK)
 // Accelerate also ships a newer LAPACK (3.9+, macOS 13.3+) under $NEWLAPACK symbol names; NumPy
-// uses it. For the routines pEigen calls it is no faster, or slower (dgeev, dgetri, dgesv), except
-// dgelsd, which is about 20% faster. Weakly linked, so the wheel still loads on older macOS, where
-// the address is null and pEigen falls back to the classic dgelsd_.
+// uses it. For the routines pEigen calls it is no faster, or slower (dgetri, dgesv), except dgelsd,
+// which is about 20% faster. Weakly linked, so the wheel still loads on older macOS, where the
+// address is null and pEigen falls back to the classic routine.
 extern "C" void dgelsd_newlapack(const lapack_int *m, const lapack_int *n, const lapack_int *nrhs, double *a,
                                  const lapack_int *lda, double *b, const lapack_int *ldb, double *s,
                                  const double *rcond, lapack_int *rank, double *work, const lapack_int *lwork,
@@ -209,4 +209,12 @@ extern "C" void dgees_newlapack(const char *jobvs, const char *sort, void *selec
                                 const lapack_int *ldvs, double *work, const lapack_int *lwork, lapack_int *bwork,
                                 lapack_int *info, fortran_strlen jobvs_len, fortran_strlen sort_len)
     __asm("_dgees$NEWLAPACK") __attribute__((weak_import));
+// The classic dgeev_ is not thread safe: run from several threads at once, it returns wrong
+// eigenvectors (for complex conjugate pairs) without reporting an error. The new one is, and is
+// within about 30% of its speed (slower at n = 100, faster at n = 800).
+extern "C" void dgeev_newlapack(const char *jobvl, const char *jobvr, const lapack_int *n, double *a,
+                                const lapack_int *lda, double *wr, double *wi, double *vl, const lapack_int *ldvl,
+                                double *vr, const lapack_int *ldvr, double *work, const lapack_int *lwork,
+                                lapack_int *info, fortran_strlen jobvl_len, fortran_strlen jobvr_len)
+    __asm("_dgeev$NEWLAPACK") __attribute__((weak_import));
 #endif

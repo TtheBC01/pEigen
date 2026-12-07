@@ -92,16 +92,22 @@ markers = [
 ]
 
 [tool.cibuildwheel]
-build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
-# Free-threaded (cp31?t) builds need the module to declare GIL-free support; musllinux needs a
-# separate BLAS setup. Both are deferred past 2.0.
-skip = "cp31?t-* *-musllinux_*"
+# Free-threaded wheels from 3.14t (3.13t was experimental, and NumPy and SciPy no longer ship it).
+build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp314t-* cp315-* cp315t-*"
+# musllinux needs a separate BLAS setup.
+skip = "*-musllinux_*"
 build-verbosity = 1
 test-extras = ["test"]
 test-sources = ["tests", "pyproject.toml"]
 test-command = "python -m pytest -q -m \"not benchmark\""
 # Release wheels must ship with BLAS/LAPACK; tests/test_build_config.py enforces this.
 test-environment = { PEIGEN_REQUIRE_LAPACK = "1" }
+
+# Free-threaded wheels also run every test on several threads at once (pytest-run-parallel).
+[[tool.cibuildwheel.overrides]]
+select = "cp31?t-*"
+test-requires = ["pytest-run-parallel"]
+test-command = "python -m pytest -q -m \"not benchmark\" && python -m pytest -q -m \"not benchmark\" --parallel-threads=4"
 
 [tool.cibuildwheel.linux]
 # Native arch only: x86_64 on ubuntu-latest, aarch64 on ubuntu-24.04-arm.
