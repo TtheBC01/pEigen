@@ -5,6 +5,12 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-07
+
+Wheels for free-threaded Python (3.14t and 3.15t) on every platform, and two thread-safety fixes
+that also apply with the GIL: `linalg.eig` on macOS from several threads at once, and
+`SparseCholesky.refactorize` while other threads use the factorization. No breaking changes.
+
 ### Added
 
 - Wheels for free-threaded Python (3.14t and 3.15t) on every platform. The extension declares that it runs without the GIL, so importing it no longer turns the GIL back on, and calls from different threads run in parallel. CI runs the whole test suite on these builds with every test on several threads at once (pytest-run-parallel).
@@ -258,7 +264,8 @@ the import name is still `peigen`. The unrelated `peigen` project on PyPI is not
 Boost.Python bindings exposing `dense_matrix` / `sparse_matrix` objects and decomposition methods
 (module `libpeigen`), built from source only and never published to PyPI. Not maintained.
 
-[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/TtheBC01/pEigen/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/TtheBC01/pEigen/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/TtheBC01/pEigen/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/TtheBC01/pEigen/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/TtheBC01/pEigen/compare/v2.2.0...v2.3.0

@@ -42,14 +42,14 @@ wheels.
 4. Tag and push:
 
    ```bash
-   git tag -a v2.5.0 -m "pEigen 2.5.0"
-   git push origin v2.5.0
+   git tag -a v2.6.0 -m "pEigen 2.6.0"
+   git push origin v2.6.0
    ```
 
 5. The workflow then:
    - checks that the tag matches the `pyproject.toml` version (and stops if not)
-   - builds and tests wheels for CPython 3.10-3.15 on Linux x86_64/aarch64, macOS
-     arm64/x86_64 and Windows x86_64, and the sdist
+   - builds and tests wheels for CPython 3.10-3.15 and free-threaded 3.14t and 3.15t on Linux
+     x86_64/aarch64, macOS arm64/x86_64 and Windows x86_64, and the sdist
    - publishes everything to PyPI (after approval, if the `pypi` environment requires it)
    - creates a GitHub Release with the artifacts and generated notes
 
