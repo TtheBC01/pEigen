@@ -62,3 +62,11 @@ for name in _dense_problems(0):
 for name in crashed:
     rc = subprocess.run([sys.executable, "-c", CHILD, name, str(1 << 20)]).returncode
     print(f"{name:10s} 1 MiB stack:   rc={rc}")
+# Where does each crash happen? The backtrace of the crashing thread, from gdb if it is installed.
+import shutil  # noqa: E402
+
+if crashed and shutil.which("gdb"):
+    for name in crashed:
+        print(f"===== gdb backtrace: {name}")
+        subprocess.run(["gdb", "-batch", "-ex", "run", "-ex", "bt 40", "-ex", "info frame",
+                        "--args", sys.executable, "-c", CHILD, name, "0"])
