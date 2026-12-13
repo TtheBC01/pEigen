@@ -6,11 +6,12 @@
 # than the 128 KiB of stack a thread gets on musl (Python before 3.15 keeps that size for its
 # threads), so linalg.inv and expm crashed when called from a Python thread. The manylinux wheels
 # bundle AlmaLinux's single-threaded OpenBLAS; this builds the same kind. USE_LOCKING makes it safe
-# to call from several threads at once. 0.3.31, as on Windows.
+# to call from several threads at once. 0.3.32 or later: 0.3.31's single-threaded build fails
+# (an undefined threading symbol on x86_64, an undeclared gotoblas_corename on aarch64).
 set -eu
 
-VERSION=0.3.31
-SHA256=6dd2a63ac9d32643b7cc636eab57bf4e57d0ed1fff926dfbc5d3d97f2d2be3a6
+VERSION=0.3.34
+SHA256=cd7e129868320cc2d033afa920e31202dfe0b8066a5b66661900ccc0f197dfed
 
 apk add --no-cache curl gfortran make perl
 
