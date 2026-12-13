@@ -5,6 +5,10 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- Wheels for Alpine and other musl-based Linux distributions (musllinux_1_2, x86_64 and aarch64, CPython 3.10–3.15), with Alpine's OpenBLAS bundled in the wheel. pip previously built pEigen from source there. There are no free-threaded musllinux wheels, as NumPy publishes none.
+
 ## [2.6.0] - 2026-12-07
 
 Wheels for free-threaded Python (3.14t and 3.15t) on every platform, and two thread-safety fixes

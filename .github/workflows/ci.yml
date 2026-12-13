@@ -132,6 +132,25 @@ jobs:
         env:
           CIBW_BUILD: cp314t-manylinux_*
 
+  musllinux-wheels:
+    # Alpine (musl) wheels, which bundle Alpine's OpenBLAS: the oldest and the newest Python; the
+    # Release workflow builds every version.
+    name: musllinux wheels (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: pypa/cibuildwheel@v4.3.5
+        env:
+          CIBW_BUILD: cp310-musllinux_* cp315-musllinux_*
+
   windows-source:
     # A build from source (as pip does from the sdist on a platform or Python without a wheel):
     # the DLL is installed next to the extension instead of vendored by delvewheel.
