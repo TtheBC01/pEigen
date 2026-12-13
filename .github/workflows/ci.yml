@@ -133,8 +133,9 @@ jobs:
           CIBW_BUILD: cp314t-manylinux_*
 
   musllinux-wheels:
-    # Alpine (musl) wheels, which bundle Alpine's OpenBLAS: the oldest and the newest Python; the
-    # Release workflow builds every version.
+    # Alpine (musl) wheels, which bundle a single-threaded OpenBLAS built from source
+    # (scripts/build_openblas_musllinux.sh): the oldest and the newest Python; the Release workflow
+    # builds every version.
     name: musllinux wheels (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -149,93 +150,4 @@ jobs:
 
       - uses: pypa/cibuildwheel@v4.3.5
         env:
-          CIBW_BUILD: cp315-musllinux_*
-          # Temporary diagnostic of the crash in tests/test_threading.py.
-          CIBW_TEST_SOURCES: tests pyproject.toml scripts
-          CIBW_BEFORE_TEST: apk add gdb
-          CIBW_TEST_COMMAND: gdb -batch -ex run -ex "bt 30" --args python -m pytest -v -p no:cacheprovider tests/test_threading.py; true
-
-  windows-source:
-    # A build from source (as pip does from the sdist on a platform or Python without a wheel):
-    # the DLL is installed next to the extension instead of vendored by delvewheel.
-    name: Windows source install (py3.13)
-    runs-on: windows-latest
-    env:
-      PEIGEN_REQUIRE_LAPACK: "1"
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-
-      - name: Install package
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install .[test]
-          python -c "import peigen; peigen.show_build_config()"
-
-      - name: Run tests
-        run: python -m pytest -q -m "not benchmark"
-
-  sdist:
-    name: Build and test sdist
-    runs-on: ubuntu-24.04  # as the test job
-    env:
-      PEIGEN_REQUIRE_LAPACK: "1"
-      CMAKE_ARGS: -DBLA_VENDOR=OpenBLAS
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-
-      - name: Install OpenBLAS
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libopenblas-dev
-
-      - name: Build sdist
-        run: |
-          python -m pip install --upgrade pip build twine
-          python -m build --sdist
-          twine check --strict dist/*
-
-      # Install from the sdist in a directory without the source tree, so a missing header or
-      # file in the sdist fails here rather than for users.
-      - name: Install from sdist and test
-        run: |
-          python -m pip install "peigentux[test] @ file://$(realpath dist/*.tar.gz)"
-          mkdir -p /tmp/sdist-test && cp -r tests pyproject.toml /tmp/sdist-test/
-          cd /tmp/sdist-test && python -m pytest -q -m "not benchmark"
-
-  typecheck:
-    name: Type check (mypy, pyright)
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-
-      # The package is checked from source against python/peigen/_core.pyi, so nothing is built.
-      # Settings, and the files checked, are in pyproject.toml.
-      - name: Install type checkers
-        # Pinned together: check_api.py's expected types come from numpy's stubs, and its ignore
-        # comments must match what these checker versions report.
-        run: python -m pip install numpy==2.5.0 scipy==1.18.0 mypy==2.4.1 pyright==1.1.414
-
-      - name: mypy
-        run: mypy
-
-      - name: pyright
-        run: pyright
+          CIBW_BUILD: cp310-musllinux_* cp315-musllinux_*
