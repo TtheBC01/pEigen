@@ -153,7 +153,7 @@ jobs:
           # Temporary diagnostic of the crash in tests/test_threading.py.
           CIBW_TEST_SOURCES: tests pyproject.toml scripts
           CIBW_BEFORE_TEST: apk add gdb
-          CIBW_TEST_COMMAND: python scripts/diag_musl_threads.py && python -m pytest -q -m "not benchmark"
+          CIBW_TEST_COMMAND: gdb -batch -ex run -ex "bt 30" --args python -m pytest -v -p no:cacheprovider tests/test_threading.py
 
   windows-source:
     # A build from source (as pip does from the sdist on a platform or Python without a wheel):
