@@ -117,10 +117,11 @@ archs = ["native"]
 before-all = "dnf install -y dnf-plugins-core && (dnf config-manager --set-enabled powertools || dnf config-manager --set-enabled crb) && dnf install -y openblas-devel"
 environment = { CMAKE_ARGS = "-DBLA_VENDOR=OpenBLAS" }
 
-# musllinux (Alpine): Alpine's OpenBLAS, which includes LAPACK; auditwheel vendors it as above.
+# musllinux (Alpine): a single-threaded OpenBLAS built from source, as Alpine packages only a
+# multithreaded one (see the script); auditwheel vendors it as above.
 [[tool.cibuildwheel.overrides]]
 select = "*-musllinux_*"
-before-all = "apk add openblas-dev"
+before-all = "sh scripts/build_openblas_musllinux.sh"
 
 [tool.cibuildwheel.windows]
 archs = ["AMD64"]

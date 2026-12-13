@@ -45,17 +45,6 @@ target_compile_definitions(_core_module PRIVATE
   "PEIGEN_BUILD_TYPE=\"${CMAKE_BUILD_TYPE}\""
 )
 
-# On musl (Alpine) a new thread gets a 128 KiB stack, and Python before 3.15 keeps that for its
-# threads, while Eigen builds temporaries of up to 128 KiB on the stack: inv and expm called from a
-# Python thread overflowed it. Keep Eigen's stack temporaries small there.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  include(CheckSymbolExists)
-  check_symbol_exists(__GLIBC__ "features.h" PEIGEN_HAVE_GLIBC)
-  if(NOT PEIGEN_HAVE_GLIBC)
-    target_compile_definitions(_core_module PRIVATE EIGEN_STACK_ALLOCATION_LIMIT=16384)
-  endif()
-endif()
-
 # Link against a BLAS/LAPACK whose symbols carry a prefix (scipy_dgemm_ for dgemm_). Eigen's BLAS
 # bindings can only append a suffix, so a header of macros (#define dgemm_ scipy_dgemm_), one for
 # each routine Eigen's BLAS header declares and each one src/bindings/lapack_decls.h declares, is
