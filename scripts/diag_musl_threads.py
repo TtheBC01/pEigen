@@ -10,6 +10,8 @@ import subprocess
 import sys
 import threading
 
+sys.stdout.reconfigure(line_buffering=True)
+
 CHILD = """
 import sys, threading
 sys.path.insert(0, "tests")
@@ -31,6 +33,8 @@ def thread_stack_size():
     def probe():
         attr = ctypes.create_string_buffer(128)
         size = ctypes.c_size_t()
+        libc.pthread_self.restype = ctypes.c_void_p
+        libc.pthread_getattr_np.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         libc.pthread_getattr_np(libc.pthread_self(), attr)
         libc.pthread_attr_getstacksize(attr, ctypes.byref(size))
         out.append(size.value)
