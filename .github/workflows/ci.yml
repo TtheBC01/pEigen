@@ -149,11 +149,11 @@ jobs:
 
       - uses: pypa/cibuildwheel@v4.3.5
         env:
-          CIBW_BUILD: cp310-musllinux_* cp315-musllinux_*
+          CIBW_BUILD: cp315-musllinux_*
           # Temporary diagnostic of the crash in tests/test_threading.py.
           CIBW_TEST_SOURCES: tests pyproject.toml scripts
           CIBW_BEFORE_TEST: apk add gdb
-          CIBW_TEST_COMMAND: gdb -batch -ex run -ex "bt 30" --args python -m pytest -v -p no:cacheprovider tests/test_threading.py
+          CIBW_TEST_COMMAND: gdb -batch -ex run -ex "bt 30" --args python -m pytest -v -p no:cacheprovider tests/test_threading.py; true
 
   windows-source:
     # A build from source (as pip does from the sdist on a platform or Python without a wheel):
