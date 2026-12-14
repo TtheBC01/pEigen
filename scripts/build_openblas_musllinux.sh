@@ -30,5 +30,8 @@ case "$(uname -m)" in
 esac
 set -- USE_THREAD=0 USE_LOCKING=1 DYNAMIC_ARCH=1 TARGET="$target" NO_STATIC=1 NO_LAPACKE=1
 
-make -j"$(nproc)" "$@" libs netlib shared
+# One goal at a time: given together, make -j may link the shared library before netlib is built.
+for goal in libs netlib shared; do
+  make -j"$(nproc)" "$@" "$goal"
+done
 make "$@" PREFIX=/usr/local install
