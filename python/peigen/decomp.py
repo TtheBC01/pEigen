@@ -98,8 +98,13 @@ class QR:
                 "use SVD.solve for the minimum-norm solution of an underdetermined system"
             )
         # mode="complete" returns Q (m, m) and R (m, n); only the leading n columns of Q and rows
-        # of R take part (the rest of R is zero).
-        return np.linalg.solve(self.R[:n, :], self.Q[:, :n].conj().T @ b_arr)
+        # of R take part (the rest of R is zero). R is upper triangular: back substitution.
+        r: np.ndarray = np.ascontiguousarray(self.R[:n, :])
+        return _factored_solve(
+            lambda rhs: _core.solve_upper_triangular(r, rhs),
+            np.iscomplexobj(r),
+            self.Q[:, :n].conj().T @ b_arr,
+        )
 
 
 class LU:

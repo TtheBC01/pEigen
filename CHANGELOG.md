@@ -5,6 +5,14 @@ All notable changes to pEigen are documented here. The project follows
 
 ## [Unreleased]
 
+### Added
+
+- Wheels for Alpine and other musl-based Linux distributions (musllinux_1_2, x86_64 and aarch64, CPython 3.10–3.15). pip previously built pEigen from source there. They bundle a single-threaded OpenBLAS 0.3.34 built from source, like the single-threaded OpenBLAS in the glibc Linux wheels: Alpine's own OpenBLAS is multithreaded, and its LU factorization overflows the 128 KiB stack a thread gets on musl, so with it `linalg.inv` and `expm` crashed when called from a Python thread on Python 3.10–3.14 (3.15 gives threads 1 MiB). There are no free-threaded musllinux wheels, as NumPy publishes none.
+
+### Fixed
+
+- `decomp.QR.solve` solves with the triangular `R` by back substitution in the extension, with the GIL released, instead of calling `numpy.linalg.solve`, which factored `R` again with a pivoted LU. On Alpine, NumPy's own OpenBLAS crashed in that LU when `QR.solve` was called from a thread.
+
 ## [2.6.0] - 2026-12-07
 
 Wheels for free-threaded Python (3.14t and 3.15t) on every platform, and two thread-safety fixes

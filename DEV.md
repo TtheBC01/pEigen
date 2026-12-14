@@ -121,7 +121,8 @@ python -m build
 
 - PR and `main` branch testing is in `.github/workflows/ci.yml`, with a type-check job (mypy, pyright).
 - Tagged releases (`v*`) trigger `.github/workflows/release.yml`:
-  - builds wheels (CPython 3.10-3.15 and free-threaded 3.14t, 3.15t; Linux x86_64/aarch64, macOS arm64/x86_64, Windows x86_64)
+  - builds wheels (CPython 3.10-3.15 and free-threaded 3.14t, 3.15t; Linux x86_64/aarch64 for glibc
+    and, except free-threaded, musl; macOS arm64/x86_64; Windows x86_64)
   - builds sdist
   - publishes to PyPI as `peigentux` (Trusted Publishing; see `RELEASING.md`)
   - creates GitHub release

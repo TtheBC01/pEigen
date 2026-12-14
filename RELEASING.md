@@ -49,7 +49,8 @@ wheels.
 5. The workflow then:
    - checks that the tag matches the `pyproject.toml` version (and stops if not)
    - builds and tests wheels for CPython 3.10-3.15 and free-threaded 3.14t and 3.15t on Linux
-     x86_64/aarch64, macOS arm64/x86_64 and Windows x86_64, and the sdist
+     x86_64/aarch64 (glibc, and musl except free-threaded), macOS arm64/x86_64 and Windows x86_64,
+     and the sdist
    - publishes everything to PyPI (after approval, if the `pypi` environment requires it)
    - creates a GitHub Release with the artifacts and generated notes
 

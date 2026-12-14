@@ -94,8 +94,8 @@ markers = [
 [tool.cibuildwheel]
 # Free-threaded wheels from 3.14t (3.13t was experimental, and NumPy and SciPy no longer ship it).
 build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp314t-* cp315-* cp315t-*"
-# musllinux needs a separate BLAS setup.
-skip = "*-musllinux_*"
+# No free-threaded musllinux wheels: NumPy publishes none, so there would be nothing to test them with.
+skip = "cp31?t-musllinux_*"
 build-verbosity = 1
 test-extras = ["test"]
 test-sources = ["tests", "pyproject.toml"]
@@ -116,6 +116,12 @@ archs = ["native"]
 # devel package lives in PowerTools (AlmaLinux 8, manylinux_2_28) or CRB (AlmaLinux 9).
 before-all = "dnf install -y dnf-plugins-core && (dnf config-manager --set-enabled powertools || dnf config-manager --set-enabled crb) && dnf install -y openblas-devel"
 environment = { CMAKE_ARGS = "-DBLA_VENDOR=OpenBLAS" }
+
+# musllinux (Alpine): a single-threaded OpenBLAS built from source, as Alpine packages only a
+# multithreaded one (see the script); auditwheel vendors it as above.
+[[tool.cibuildwheel.overrides]]
+select = "*-musllinux_*"
+before-all = "sh scripts/build_openblas_musllinux.sh"
 
 [tool.cibuildwheel.windows]
 archs = ["AMD64"]

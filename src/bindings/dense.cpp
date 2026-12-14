@@ -627,6 +627,31 @@ py::array_t<T> core_solve(const ArrayIn<T> &a, const ArrayIn<T> &b, const std::s
   return assign_to_output(x);
 }
 
+// Solves r x = b by back substitution for square upper-triangular r (only its upper triangle is
+// read), as decomp.QR.solve needs. An exactly zero diagonal entry raises LinAlgError, as
+// numpy.linalg.solve does for an exactly singular matrix.
+template <typename T>
+py::array_t<T> core_solve_upper_triangular(const ArrayIn<T> &r, const ArrayIn<T> &b) {
+  std::unique_ptr<RowMat<T>> owned_r, owned_b;
+  const Eigen::Ref<const RowMat<T>> lhs = dense_row_ref(r, "r", owned_r);
+  const Eigen::Ref<const RowMat<T>> rhs = dense_row_ref(b, "b", owned_b);
+  if (lhs.rows() != lhs.cols()) {
+    throw py::value_error("r must be square");
+  }
+  if (lhs.rows() != rhs.rows()) {
+    throw py::value_error("r and b shape mismatch");
+  }
+  if ((lhs.diagonal().array() == T(0)).any()) {
+    throw LinAlgFailure("Singular matrix");
+  }
+  ColMat<T> x = rhs;
+  {
+    py::gil_scoped_release release;
+    lhs.template triangularView<Eigen::Upper>().solveInPlace(x);
+  }
+  return assign_to_output(x);
+}
+
 #if defined(PEIGEN_LAPACK_ENABLED)
 // Complex QR by LAPACK zgeqrf + zungqr, about 20% faster than Eigen's complex HouseholderQR (for
 // real matrices Eigen's is the faster one). m, n > 0; mode is already validated.
@@ -1711,6 +1736,8 @@ void register_dense(py::module_ &m) {
 
   PEIGEN_DEF_REAL_AND_COMPLEX("matmul", core_matmul, py::arg("a").noconvert(), py::arg("b").noconvert());
   PEIGEN_DEF_REAL_AND_COMPLEX("solve", core_solve, py::arg("a").noconvert(), py::arg("b").noconvert(), py::arg("method") = "auto");
+  PEIGEN_DEF_REAL_AND_COMPLEX("solve_upper_triangular", core_solve_upper_triangular, py::arg("r").noconvert(),
+                              py::arg("b").noconvert());
   PEIGEN_DEF_REAL_AND_COMPLEX("qr", core_qr, py::arg("a").noconvert(), py::arg("mode") = "reduced");
   PEIGEN_DEF_REAL_AND_COMPLEX("svd", core_svd, py::arg("a").noconvert(), py::arg("full_matrices") = false,
                               py::arg("method") = "auto");

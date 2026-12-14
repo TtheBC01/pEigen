@@ -44,6 +44,26 @@ def test_qr_object_solve_modes(mode, shape, nrhs):
     npt.assert_allclose(x, x_ref, rtol=1e-9, atol=1e-9)
 
 
+@pytest.mark.parametrize("dtype", [np.float64, np.complex128])
+def test_qr_object_solve_mixed_dtypes_and_singular(dtype):
+    # R is upper triangular, so solve is a back substitution: a complex b with real factors, a
+    # real b with complex ones, and an exactly singular R (LinAlgError, as numpy.linalg.solve).
+    rng = np.random.default_rng(25)
+    a = rng.standard_normal((20, 8)).astype(dtype)
+    if dtype == np.complex128:
+        a += 1j * rng.standard_normal((20, 8))
+    other = np.complex128 if dtype == np.float64 else np.float64
+    b = rng.standard_normal((20, 2)).astype(other)
+    if other == np.complex128:
+        b += 1j * rng.standard_normal((20, 2))
+    npt.assert_allclose(decomp.QR(a).solve(b), np.linalg.lstsq(a, b, rcond=None)[0], rtol=1e-10, atol=1e-12)
+
+    singular = np.zeros((4, 4), dtype=dtype)
+    singular[:, :3] = rng.standard_normal((4, 3))
+    with pytest.raises(np.linalg.LinAlgError):
+        decomp.QR(singular).solve(np.ones(4))
+
+
 @pytest.mark.parametrize("mode", ["reduced", "complete"])
 def test_qr_object_solve_rejects_wide_and_bad_rhs(mode):
     rng = np.random.default_rng(24)
