@@ -207,7 +207,7 @@ ch = decomp.Cholesky(S)               # dpotrf; ch.solve(B), ch.logdet(), ch.L, 
 
 `lstsq(a, b, rcond=None)` returns `(x, residuals, rank, s)` exactly as `numpy.linalg.lstsq`: the minimum-norm solution from the SVD (LAPACK `dgelsd`, or Eigen's `BDCSVD`), with singular values `<= rcond * max(s)` treated as zero (default `eps * max(m, n)`). `residuals` holds the squared residual norm of each column of `b` when `a` has full column rank and `m > n`, and is empty otherwise. `pinv(a, rcond=None, hermitian=False)` matches `numpy.linalg.pinv` (default `rcond=1e-15`).
 
-On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (macOS 13.3+), which NumPy also uses and which is about 20% faster than the classic one. So is the newer `dgees` (`schur` and the matrix functions), by about 20% at n ≥ 200. For the other real routines the classic interface is as fast or faster (the newer `dgeev` is about 35% slower), so pEigen keeps it there. For complex input it is the other way round: the classic `z*` routines are 1.5–3.5× slower, so pEigen calls the newer ones (and the newer `zgemm` for `matmul` and the matrix functions), except `zgeev` and `zgees`, where the classic ones are faster (`zgeev` by about 20%, `zgees` by 1.3–2.2×). On a macOS without the newer interface, pEigen falls back to the classic one.
+On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (macOS 13.3+), which NumPy also uses and which is about 20% faster than the classic one. So is the newer `dgees` (`schur` and the matrix functions), by about 20% at n ≥ 200. For the other real routines the classic interface is as fast or faster, so pEigen keeps it there, except `dgeev`: the newer one is about 35% slower, but the classic one returns wrong eigenvectors when several threads call it at once, so `eig` calls the newer one, as NumPy does. For complex input it is the other way round: the classic `z*` routines are 1.5–3.5× slower, so pEigen calls the newer ones (and the newer `zgemm` for `matmul` and the matrix functions), except `zgeev` and `zgees`, where the classic ones are faster (`zgeev` by about 20%, `zgees` by 1.3–2.2×). On a macOS without the newer interface, pEigen falls back to the classic one.
 
 #### General eigenproblem (`eig`)
 
@@ -217,12 +217,12 @@ On macOS, `lstsq` calls the `dgelsd` from Accelerate's newer LAPACK interface (m
 
 | Routine | 256 | 512 | 1024 | 2048 |
 |---------|-----|-----|------|------|
-| `cholesky` | 1.8× | 1.8× | 1.6× | 1.2× |
-| `lu` | 1.6× | 1.8× | 1.7× | 1.3× |
-| `det` / `slogdet` | 1.1× | 1.3× | 1.0× | 1.0× |
-| `inv` | 1.0× | 1.1× | 1.9× | 1.8× |
-| `eig` | 1.0× | 1.4× | 1.3× | — |
-| `eigvals` | 0.9× | 1.3× | 1.3× | — |
+| `cholesky` | 4.3× | 4.0× | 3.0× | 2.0× |
+| `lu` | 1.7× | 1.8× | 1.7× | 1.3× |
+| `det` / `slogdet` | 1.2× | 1.5–1.6× | 1.3–1.4× | 1.4–1.5× |
+| `inv` | 1.3× | 1.3× | 2.2× | 2.3× |
+| `eig` | 1.0× | 1.0× | 1.0× | — |
+| `eigvals` | 1.0× | 1.0× | 1.0× | — |
 
 `lstsq` is on par with NumPy (both run the same `dgelsd`), and `pinv` is 0.9–1.1× (it is bounded by `svd`).
 
@@ -261,14 +261,14 @@ P = linalg.fractional_matrix_power(A, 0.3)
 
 | Routine | 50 | 200 | 500 |
 |---------|----|-----|-----|
-| `expm` | 1.2× / 1.2× | 1.2× / 1.2× | 1.1× / 1.1× |
-| `sqrtm` | 1.2× / 2.6× | 1.1× / 1.1× | 1.0× / 1.4× |
-| `logm` | 2.5× / 3.0× | 1.3× / 1.2× | 0.91× / 1.2× |
-| `fractional_matrix_power` | 2.3× / 2.5× | 1.1× / 1.2× | 0.79× / 1.2× |
-| `cosm` | 1.3× / 1.2× | 1.2× / 1.2× | 1.0× / 1.1× |
+| `expm` | 1.2× / 1.2× | 1.2× / 1.2× | 1.4× / 1.4× |
+| `sqrtm` | 1.2× / 2.5× | 1.1× / 1.1× | 1.0× / 1.4× |
+| `logm` | 2.5× / 3.0× | 1.3× / 1.1× | 0.94× / 1.2× |
+| `fractional_matrix_power` | 2.3× / 2.5× | 1.1× / 1.1× | 0.80× / 1.2× |
+| `cosm` | 1.2× / 1.2× | 1.2× / 1.2× | 1.4× / 1.4× |
 | `schur` | 1.0× / 2.9× | 1.0× / 1.0× | 1.0× / 1.4× |
 
-Above n ≈ 200 most of the time is the Schur form: faster for complex input (Accelerate's classic `zgees`), on par for real input; at n = 500 real `logm` and `fractional_matrix_power` are slower (0.91× and 0.79×), the time going to Eigen's triangular logarithm and power kernels.
+Above n ≈ 200 most of the time is the Schur form: faster for complex input (Accelerate's classic `zgees`), on par for real input; at n = 500 real `logm` and `fractional_matrix_power` are slower (0.94× and 0.80×), the time going to Eigen's triangular logarithm and power kernels.
 
 #### Matrix norm (`norm`)
 
@@ -391,7 +391,7 @@ Pick the Krylov method by the matrix: CG for symmetric positive definite, MINRES
 
 GMRES is left-preconditioned (it stops on the residual of `M⁻¹Ax = M⁻¹b`), and SciPy's `minres` stops on a residual relative to `‖A‖‖x‖` rather than `‖b‖`: at `rtol=1e-8` it returned true relative residuals of 1e-5 to 1e-3 on a shifted 2D Laplacian. pEigen's `tol` always means the true `norm(b - Ax)/norm(b)`, checked after every solve.
 
-**Performance** (Apple M1 Pro, single right-hand side, n = 1,024–16,384, `python benchmarks/bench_sparse.py`): MINRES is 1.2–3.5× faster than SciPy's `minres` on a shifted 2D Laplacian, with SciPy's `rtol` tightened until it reaches the same true residual. GMRES(30) on advection–diffusion is on par with SciPy's `gmres` (n = 16,384) to 5.6× faster unpreconditioned, and 1.7–2.1× faster with ILU (SciPy using `spilu` with the same fill and drop settings). Unpreconditioned, both libraries take the same number of iterations, so the gain is per-iteration overhead and is largest on small problems.
+**Performance** (Apple M1 Pro, single right-hand side, n = 1,024–16,384, `python benchmarks/bench_sparse.py`): MINRES is 1.2–3.5× faster than SciPy's `minres` on a shifted 2D Laplacian, with SciPy's `rtol` tightened until it reaches the same true residual. GMRES(30) on advection–diffusion is on par with SciPy's `gmres` (n = 16,384) to 5.5× faster unpreconditioned, and 1.7–2.2× faster with ILU (SciPy using `spilu` with the same fill and drop settings). Unpreconditioned, both libraries take the same number of iterations, so the gain is per-iteration overhead and is largest on small problems.
 
 CG preconditioners: for Poisson-like operators `"ichol"` typically halves the iteration count (on a 100x100 5-point Laplacian: 186 iterations unpreconditioned, 77 with `"ichol"`); `"jacobi"` helps when the diagonal varies a lot. For a repeated or hard SPD solve, a direct `cholesky(A)` is often faster still.
 
@@ -484,10 +484,10 @@ L, D, p = fac.L(), fac.D(), fac.P()      # the factors: K[p][:, p] == L @ D @ L.
 
 **Performance.** `benchmarks/bench_cholesky.py` compares against SciPy SuperLU (`splu`) and, if scikit-sparse is installed, CHOLMOD. Eigen's factorization is *simplicial* (no dense supernode kernels), which sets its range. Measured on an Apple M1 Pro with the bundled Eigen (master, 2026-11-22):
 
-- **Low-fill problems (2D meshes, graph Laplacians):** factorization is 1.8–6× faster than SciPy's default `splu`, 1.2–2× faster than `splu` configured for symmetric matrices, and 5–35% faster than CHOLMOD's simplicial mode. Solves with many right-hand sides use a blocked kernel and beat every CHOLMOD mode on these problems.
-- **High-fill problems (3D meshes, very large 2D grids):** supernodal solvers win. CHOLMOD's default mode was about 4× faster on a 512² grid and 20–45× faster on a 40³ grid (20–30× single-threaded), and symmetric-mode `splu` was up to about 1.7× faster. pEigen is still about 1.7× faster than default `splu` there.
-- Single-RHS solves are 1.4–2× slower than CHOLMOD's on low-fill problems, and up to 3× slower on 3D meshes.
-- **`mode="multifrontal"` (experimental)** uses dense fronts, so it changes the high-fill picture: it factors 3D meshes 3–9× faster than `ldlt` (40³ grid: 10.9 s → 1.25 s) and is within about 15% of CHOLMOD's supernodal mode on 2D meshes and graphs. On 3D meshes it is still 1.3–3.7× slower than CHOLMOD with the same AMD ordering. Single-RHS solves are on par with CHOLMOD's. Solves with many right-hand sides use a supernodal blocked kernel and were the fastest of all tested solvers on every problem (32 RHS): 1.05–1.5× faster than `ldlt` on low-fill problems, 3–6× faster on 3D meshes, and 1.2–4.3× faster than CHOLMOD's best mode. That kernel's copy of `L` is built on the first many-RHS solve after each factorization, a one-time cost of 0.25–0.65× the factorization (2–9 steady-state solves), and it roughly doubles the factor's memory. `ldlt` stays the default while `multifrontal` is experimental.
+- **Low-fill problems (2D meshes, graph Laplacians):** factorization is 1.8–5.6× faster than SciPy's default `splu`, 1.2–2× faster than `splu` configured for symmetric matrices, and 8–32% faster than CHOLMOD's simplicial mode. Solves with many right-hand sides use a blocked kernel and beat every CHOLMOD mode on these problems.
+- **High-fill problems (3D meshes, very large 2D grids):** supernodal solvers win. CHOLMOD's default mode was about 4× faster on a 512² grid and 20–45× faster on a 40³ grid (20–30× single-threaded), and symmetric-mode `splu` was up to about 1.7× faster. pEigen is still 1.8–2.4× faster than default `splu` there.
+- Single-RHS solves are 1.5–1.7× slower than CHOLMOD's on low-fill problems, and up to 2.8× slower on 3D meshes.
+- **`mode="multifrontal"` (experimental)** uses dense fronts, so it changes the high-fill picture: it factors 3D meshes 3–9× faster than `ldlt` (40³ grid: 10.8 s → 1.25 s) and is within about 15% of CHOLMOD's supernodal mode on 2D meshes and graphs. On 3D meshes it is still 1.3–3.6× slower than CHOLMOD with the same AMD ordering. Single-RHS solves are on par with CHOLMOD's. Solves with many right-hand sides use a supernodal blocked kernel and were the fastest of all tested solvers on every problem (32 RHS): 1.06–1.55× faster than `ldlt` on low-fill problems, 3–5.7× faster on 3D meshes, and 1.2–4.2× faster than CHOLMOD's best mode. That kernel's copy of `L` is built on the first many-RHS solve after each factorization, a one-time cost of 0.25–0.65× the factorization (2–9 steady-state solves), and it roughly doubles the factor's memory. `ldlt` stays the default while `multifrontal` is experimental.
 
 #### Sparse least squares (`lstsq`)
 
@@ -559,13 +559,13 @@ To count the eigenvalues below a value `σ`, without computing them, use the ine
 
 | Problem | SciPy `eigsh` | ARPACK + CHOLMOD | pEigen `eigsh` | vs SciPy |
 |---------|---------------|------------------|----------------|----------|
-| 2D Laplacian 300 × 313, smallest (`sigma=0`) | 736 ms | 399 ms | 323 ms | 2.3× |
-| 3D Laplacian 40³, smallest (`sigma=0`) | 24.6 s | 1.69 s | 2.77 s | 8.9× |
-| 2D Laplacian 300 × 313, interior (`sigma=4.001`) | 1.12 s | — | 449 ms | 2.5× |
-| 2D Laplacian 300 × 313, largest (`which="LA"`) | 27.9 s | — | 21.1 s | 1.3× |
-| 2D Laplacian 300 × 313 with mass matrix, smallest (`sigma=0`) | 742 ms | 428 ms | 358 ms | 2.1× |
+| 2D Laplacian 300 × 313, smallest (`sigma=0`) | 709 ms | 383 ms | 319 ms | 2.2× |
+| 3D Laplacian 40³, smallest (`sigma=0`) | 24.4 s | 1.64 s | 2.71 s | 9.0× |
+| 2D Laplacian 300 × 313, interior (`sigma=4.001`) | 1.00 s | — | 441 ms | 2.3× |
+| 2D Laplacian 300 × 313, largest (`which="LA"`) | 36.8 s | — | 20.1 s | 1.8× |
+| 2D Laplacian 300 × 313 with mass matrix, smallest (`sigma=0`) | 734 ms | 410 ms | 343 ms | 2.1× |
 
-Eigenvalues agree with SciPy's to 4e-13 or better. On the 3D mesh, ARPACK + CHOLMOD is faster because CHOLMOD factors `A` faster (0.57 s against 1.48 s, see `cholesky(mode="multifrontal")`); the Lanczos iterations themselves take about as long in both. Without `sigma` the cost is in matrix-vector products and iterations, so the two methods are close.
+Eigenvalues agree with SciPy's to 4e-13 or better. On the 3D mesh, ARPACK + CHOLMOD is faster because CHOLMOD factors `A` faster (0.57 s against 1.48 s, see `cholesky(mode="multifrontal")`); the Lanczos iterations themselves take about as long in both. Without `sigma` the cost is in matrix-vector products and Lanczos iterations, where pEigen was 1.8× faster.
 
 ### `peigen.decomp`
 
