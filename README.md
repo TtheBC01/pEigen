@@ -562,10 +562,10 @@ To count the eigenvalues below a value `σ`, without computing them, use the ine
 | 2D Laplacian 300 × 313, smallest (`sigma=0`) | 709 ms | 383 ms | 319 ms | 2.2× |
 | 3D Laplacian 40³, smallest (`sigma=0`) | 24.4 s | 1.64 s | 2.71 s | 9.0× |
 | 2D Laplacian 300 × 313, interior (`sigma=4.001`) | 1.00 s | — | 441 ms | 2.3× |
-| 2D Laplacian 300 × 313, largest (`which="LA"`) | 36.8 s | — | 20.1 s | 1.8× |
+| 2D Laplacian 300 × 313, largest (`which="LA"`) | 28.6 s | — | 21.0 s | 1.4× |
 | 2D Laplacian 300 × 313 with mass matrix, smallest (`sigma=0`) | 734 ms | 410 ms | 343 ms | 2.1× |
 
-Eigenvalues agree with SciPy's to 4e-13 or better. On the 3D mesh, ARPACK + CHOLMOD is faster because CHOLMOD factors `A` faster (0.57 s against 1.48 s, see `cholesky(mode="multifrontal")`); the Lanczos iterations themselves take about as long in both. Without `sigma` the cost is in matrix-vector products and Lanczos iterations, where pEigen was 1.8× faster.
+Eigenvalues agree with SciPy's to 4e-13 or better. On the 3D mesh, ARPACK + CHOLMOD is faster because CHOLMOD factors `A` faster (0.57 s against 1.48 s, see `cholesky(mode="multifrontal")`); the Lanczos iterations themselves take about as long in both. Without `sigma` the cost is in matrix-vector products and Lanczos iterations, where pEigen was 1.4× faster.
 
 ### `peigen.decomp`
 
